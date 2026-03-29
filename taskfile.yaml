@@ -1,6 +1,6 @@
 # https://taskfile.dev
 
-version: "3"
+version: '3'
 
 vars:
   GIT_SHA:
@@ -17,44 +17,44 @@ tasks:
     silent: true
 
   tree:json:
-    desc: "Generate files tree in JSON format"
+    desc: 'Generate files tree in JSON format'
     cmds:
       - tree -n -J -L 6 --dirsfirst -I 'node_modules|var' > ./var/files_tree.json
 
   tree:
-    desc: "Generate files tree in yaml format"
+    desc: 'Generate files tree in yaml format'
     cmds:
       - tree -n -J -L 6 --dirsfirst -I 'node_modules|var' | yq -y '.' > ./var/files_tree.yaml
 
   fmt:
-    desc: "Format code with Prettier"
+    desc: 'Format code with Prettier'
     cmds:
       - npm run format
 
   checks:types:
-    desc: "Run TypeScript type checks"
+    desc: 'Run TypeScript type checks'
     cmds:
       - npm run check-types
 
   checks:lint:
-    desc: "Run ESLint linter"
+    desc: 'Run ESLint linter'
     cmds:
       - npm run lint
 
   codequality:
-    desc: "Run all code quality checks"
+    desc: 'Run all code quality checks'
     deps:
       - task: fmt
       - task: checks:types
       - task: checks:lint
 
   reinstall:
-    desc: "Rebuild and reinstall the VS Code extension"
+    desc: 'Rebuild and reinstall the VS Code extension'
     vars:
-      PUBLISHER: "andrey"
-      EXT_NAME: "slodoro-code"
-      VERSION: "0.0.1"
-      VSIX_FILE: "{{.EXT_NAME}}-{{.VERSION}}.vsix"
+      PUBLISHER: 'andrey'
+      EXT_NAME: 'slodoro-code'
+      VERSION: '0.0.1'
+      VSIX_FILE: '{{.EXT_NAME}}-{{.VERSION}}.vsix'
     cmds:
       - rm -f {{.VSIX_FILE}}
       - cmd: code --uninstall-extension {{.PUBLISHER}}.{{.EXT_NAME}} --force
@@ -63,6 +63,6 @@ tasks:
       - code --install-extension {{.VSIX_FILE}} --force
 
   git:diff:get:
-    desc: "Get git diff for the current branch"
+    desc: 'Get git diff for the current branch'
     cmds:
       - git diff master..HEAD > ./var/git.diff 2>&1

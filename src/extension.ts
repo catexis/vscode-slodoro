@@ -10,7 +10,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(outputChannel);
 
 	initState(context);
-	initSlack(context);
+	initSlack(context, outputChannel);
 
 	const tokenExists = await hasSlackToken();
 	if (!tokenExists) {

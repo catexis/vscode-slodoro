@@ -51,6 +51,26 @@
 					"default": true,
 					"description": "Enable long break"
 				},
+				"slodoro.slackEnabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Enable the Slack integration (status and Do Not Disturb during focus). When switched off, Slodoro clears the status and DND it had set and stops calling Slack; the stored token is kept."
+				},
+				"slodoro.dailyStatsEnabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the \"Statistics — Today\" entry in the Slodoro menu (completed focus sessions, hours focused, time on breaks since midnight)."
+				},
+				"slodoro.weeklyStatsEnabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the \"Statistics — This Week\" entry in the Slodoro menu (same figures since Monday 00:00)."
+				},
+				"slodoro.osNotificationsEnabled": {
+					"type": "boolean",
+					"default": false,
+					"markdownDescription": "Also show phase-transition notifications as desktop notifications, outside the editor. **Supported platforms: Linux only** (requires the `notify-send` command); ignored on macOS and Windows. The Start/Later buttons remain in the editor notification, since a desktop notification cannot carry them."
+				},
 				"slodoro.slackStatusText": {
 					"type": "string",
 					"default": "Focusing",
@@ -103,6 +123,14 @@
 			{
 				"command": "slodoro-code.showLog",
 				"title": "Slodoro: Show Log"
+			},
+			{
+				"command": "slodoro-code.showDayStats",
+				"title": "Slodoro: Statistics — Today"
+			},
+			{
+				"command": "slodoro-code.showWeekStats",
+				"title": "Slodoro: Statistics — This Week"
 			},
 			{
 				"command": "slodoro-code.setSlackToken",

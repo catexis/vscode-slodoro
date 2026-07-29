@@ -32,6 +32,20 @@ export interface TimerState {
 	ownerHeartbeat: number;
 	/** Incremented on every write; lets a window ignore a state older than the one it holds. */
 	revision: number;
+	/**
+	 * Full length of the current phase, captured when it started. Statistics use it instead of the
+	 * current setting so changing a duration mid-phase cannot rewrite what was already worked.
+	 */
+	phaseDurationSeconds: number | null;
+}
+
+/** One fully completed phase, as stored in the history file and aggregated by `stats.ts`. */
+export interface HistoryEntry {
+	phase: TimerPhase;
+	/** `Date.now()` of the moment the phase completed. */
+	endedAt: number;
+	/** Full length of the completed phase in seconds. */
+	seconds: number;
 }
 
 /** Phases with a running countdown (an active `endTimestamp` and interval). */
@@ -55,14 +69,22 @@ export interface SlodoroConfig {
 	longBreakDuration: number;
 	sessionsBeforeLongBreak: number;
 	longBreakEnabled: boolean;
+	slackEnabled: boolean;
 	slackStatusText: string;
 	slackStatusEmoji: string;
+	dailyStatsEnabled: boolean;
+	weeklyStatsEnabled: boolean;
+	osNotificationsEnabled: boolean;
 }
 
 export const GLOBAL_STATE_TIMER_KEY = 'slodoro.timerState';
 export const SECRET_STORAGE_SLACK_TOKEN_KEY = 'slodoro.slackToken';
 /** Shared, cross-window state file inside the extension's global storage directory. */
 export const STATE_FILE_NAME = 'timer-state.json';
+/** Shared, cross-window history of completed phases, next to the state file. */
+export const HISTORY_FILE_NAME = 'history.json';
+/** History older than this is dropped on write; a week of statistics needs far less. */
+export const HISTORY_RETENTION_DAYS = 90;
 
 export const COMMANDS = {
 	SHOW_MENU: 'slodoro-code.showMenu',
@@ -76,6 +98,8 @@ export const COMMANDS = {
 	SET_SLACK_TOKEN: 'slodoro-code.setSlackToken',
 	START_PENDING: 'slodoro-code.startPending',
 	SHOW_LOG: 'slodoro-code.showLog',
+	SHOW_DAY_STATS: 'slodoro-code.showDayStats',
+	SHOW_WEEK_STATS: 'slodoro-code.showWeekStats',
 } as const;
 
 /** Human-readable phase label used in the status bar, notifications and logs. */

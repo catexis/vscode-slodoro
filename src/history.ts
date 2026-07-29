@@ -1,0 +1,82 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { HISTORY_FILE_NAME, HISTORY_RETENTION_DAYS, HistoryEntry, TimerPhase } from './types';
+import { logDebug, logError } from './log';
+
+/**
+ * Completed phases are appended to a JSON file next to the timer state, for the same reason the
+ * state itself lives in a file: `globalState` is cached per window, so a phase finished by one
+ * window would be invisible to the statistics shown in another one until it reloads.
+ *
+ * Only *fully completed* phases are recorded — a phase ended by Stop/Skip and open-ended manual
+ * focus never produce an entry, so "hours worked" is always a sum of finished intervals.
+ */
+let historyFilePath: string;
+
+export function initHistory(context: vscode.ExtensionContext): void {
+	historyFilePath = path.join(context.globalStorageUri.fsPath, HISTORY_FILE_NAME);
+	logDebug('History store initialised', { file: historyFilePath });
+}
+
+export function loadHistory(): HistoryEntry[] {
+	if (!historyFilePath) {
+		return [];
+	}
+	try {
+		if (!fs.existsSync(historyFilePath)) {
+			return [];
+		}
+		const raw: unknown = JSON.parse(fs.readFileSync(historyFilePath, 'utf8'));
+		if (!Array.isArray(raw)) {
+			logError('Stored history is malformed; ignoring it');
+			return [];
+		}
+		return raw.filter(isHistoryEntry);
+	} catch (error) {
+		logError('Failed to read the history file', error);
+		return [];
+	}
+}
+
+/**
+ * Appends one completed phase. The file is re-read immediately before writing so an entry written
+ * by another window between our last read and this write is not clobbered.
+ */
+export function recordCompletedPhase(phase: TimerPhase, seconds: number): void {
+	if (!historyFilePath || seconds <= 0) {
+		return;
+	}
+	const entry: HistoryEntry = { phase, endedAt: Date.now(), seconds: Math.round(seconds) };
+	const entries = prune([...loadHistory(), entry]);
+
+	try {
+		fs.writeFileSync(historyFilePath, JSON.stringify(entries), 'utf8');
+		logDebug('Completed phase recorded', {
+			phase,
+			seconds: entry.seconds,
+			entries: entries.length,
+		});
+	} catch (error) {
+		logError('Failed to write the history file', error);
+	}
+}
+
+/** Drops entries older than the retention window so the file cannot grow without bound. */
+function prune(entries: HistoryEntry[]): HistoryEntry[] {
+	const cutoff = Date.now() - HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+	return entries.filter((entry) => entry.endedAt >= cutoff);
+}
+
+function isHistoryEntry(value: unknown): value is HistoryEntry {
+	if (typeof value !== 'object' || value === null) {
+		return false;
+	}
+	const candidate = value as Record<string, unknown>;
+	return (
+		typeof candidate.phase === 'string' &&
+		Object.values(TimerPhase).includes(candidate.phase as TimerPhase) &&
+		typeof candidate.endedAt === 'number' &&
+		typeof candidate.seconds === 'number'
+	);
+}

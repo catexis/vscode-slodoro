@@ -149,5 +149,6 @@ function normalize(value: unknown): TimerState {
 		ownerId: (raw.ownerId as string | null) ?? null,
 		ownerHeartbeat: (raw.ownerHeartbeat as number) ?? 0,
 		revision: (raw.revision as number) ?? 0,
+		phaseDurationSeconds: (raw.phaseDurationSeconds as number | null) ?? null,
 	};
 }

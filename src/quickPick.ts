@@ -3,6 +3,7 @@ import { RUNNING_PHASES, TimerPhase, TimerState, COMMANDS } from './types';
 import { describePhase, formatDuration, remainingSeconds } from './cycle';
 import { getConfig } from './config';
 import { logDebug } from './log';
+import { describeSummary, summarizeToday, summarizeWeek } from './stats';
 
 interface QuickPickAction extends vscode.QuickPickItem {
 	command: string;
@@ -10,6 +11,7 @@ interface QuickPickAction extends vscode.QuickPickItem {
 
 function buildItems(state: TimerState): QuickPickAction[] {
 	const items: QuickPickAction[] = [];
+	const config = getConfig();
 
 	if (state.phase === TimerPhase.Awaiting && state.pendingNext) {
 		items.push({
@@ -80,23 +82,40 @@ function buildItems(state: TimerState): QuickPickAction[] {
 	if (state.completedFocusSessions > 0) {
 		items.push({
 			label: '$(refresh) Reset Cycle Counter',
-			description: `Currently ${state.completedFocusSessions}/${getConfig().sessionsBeforeLongBreak} focus sessions done`,
+			description: `Currently ${state.completedFocusSessions}/${config.sessionsBeforeLongBreak} focus sessions done`,
 			command: COMMANDS.RESET_SESSION,
 		});
 	}
 
-	items.push(
-		{
-			label: '$(output) Show Log',
-			description: 'Open the Slodoro output channel',
-			command: COMMANDS.SHOW_LOG,
-		},
-		{
+	if (config.dailyStatsEnabled) {
+		items.push({
+			label: '$(calendar) Statistics — Today',
+			description: describeSummary(summarizeToday()),
+			command: COMMANDS.SHOW_DAY_STATS,
+		});
+	}
+
+	if (config.weeklyStatsEnabled) {
+		items.push({
+			label: '$(graph) Statistics — This Week',
+			description: describeSummary(summarizeWeek()),
+			command: COMMANDS.SHOW_WEEK_STATS,
+		});
+	}
+
+	items.push({
+		label: '$(output) Show Log',
+		description: 'Open the Slodoro output channel',
+		command: COMMANDS.SHOW_LOG,
+	});
+
+	if (config.slackEnabled) {
+		items.push({
 			label: '$(key) Set Slack Token',
 			description: 'Configure the Slack user token',
 			command: COMMANDS.SET_SLACK_TOKEN,
-		},
-	);
+		});
+	}
 
 	return items;
 }

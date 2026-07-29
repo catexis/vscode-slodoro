@@ -8,6 +8,8 @@ import {
 	phaseLabel,
 } from './types';
 import { initState, loadState, clearState } from './state';
+import { initHistory } from './history';
+import { describeSummary, summarizeToday, summarizeWeek } from './stats';
 import { initSlack, hasSlackToken, setToken } from './slack';
 import { deactivateFocus } from './slackIntegration';
 import { getConfig, onConfigChange } from './config';
@@ -20,6 +22,8 @@ import { describePhase, formatDuration, remainingSeconds } from './cycle';
 
 let logChannel: vscode.LogOutputChannel;
 let timer: PomodoroTimer;
+/** Previous value of `slodoro.slackEnabled`, to detect the moment the integration is switched off. */
+let slackWasEnabled = true;
 
 export async function activate(context: vscode.ExtensionContext) {
 	const windowId = vscode.env.sessionId;
@@ -32,7 +36,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	});
 
 	initState(context);
+	initHistory(context);
 	initSlack(context);
+	slackWasEnabled = getConfig().slackEnabled;
 
 	const statusBarItem = createStatusBarItem();
 	context.subscriptions.push(statusBarItem);
@@ -81,14 +87,24 @@ export async function activate(context: vscode.ExtensionContext) {
 		}),
 		vscode.commands.registerCommand(COMMANDS.SET_SLACK_TOKEN, () => promptForSlackToken(true)),
 		vscode.commands.registerCommand(COMMANDS.SHOW_LOG, () => logChannel.show(true)),
+		vscode.commands.registerCommand(COMMANDS.SHOW_DAY_STATS, () => showStats('day')),
+		vscode.commands.registerCommand(COMMANDS.SHOW_WEEK_STATS, () => showStats('week')),
 		timer.onDidChangeState((state) => updateStatusBar(statusBarItem, state)),
 	);
 
 	context.subscriptions.push(
 		onConfigChange(() => {
+			const config = getConfig();
 			logInfo('Configuration changed; new values apply to the next phase', {
-				config: JSON.stringify(getConfig()),
+				config: JSON.stringify(config),
 			});
+			// Turning the integration off must not leave behind the status and DND this extension
+			// set: they are cleared once, before any further Slack call is suppressed.
+			if (slackWasEnabled && !config.slackEnabled) {
+				logInfo('Slack integration disabled; clearing the status and DND once');
+				void deactivateFocus({ force: true });
+			}
+			slackWasEnabled = config.slackEnabled;
 			updateStatusBar(statusBarItem, timer.getState());
 		}),
 	);
@@ -106,10 +122,14 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	updateStatusBar(statusBarItem, timer.getState());
 
-	const tokenExists = await hasSlackToken();
-	logInfo('Slack token present', { present: tokenExists });
-	if (!tokenExists) {
-		void promptForSlackToken();
+	if (getConfig().slackEnabled) {
+		const tokenExists = await hasSlackToken();
+		logInfo('Slack token present', { present: tokenExists });
+		if (!tokenExists) {
+			void promptForSlackToken();
+		}
+	} else {
+		logInfo('Slack integration is disabled in the settings');
 	}
 
 	// Asked after the timer exists so the state file already reflects this window.
@@ -194,6 +214,27 @@ function discardSession(state: TimerState): void {
 		'session discarded',
 	);
 	void deactivateFocus();
+}
+
+/**
+ * Shows the statistics for a calendar period. Only fully completed phases are counted (see
+ * `history.ts`), so the numbers never include an interval the user cut short.
+ */
+function showStats(period: 'day' | 'week'): void {
+	const config = getConfig();
+	const enabled = period === 'day' ? config.dailyStatsEnabled : config.weeklyStatsEnabled;
+	if (!enabled) {
+		logInfo('Statistics requested while disabled in the settings', { period });
+		vscode.window.showInformationMessage(
+			`Slodoro: ${period === 'day' ? 'daily' : 'weekly'} statistics are disabled in the settings.`,
+		);
+		return;
+	}
+
+	const summary = period === 'day' ? summarizeToday() : summarizeWeek();
+	const label = period === 'day' ? 'today' : 'this week';
+	logInfo('Showing statistics', { period, ...summary });
+	vscode.window.showInformationMessage(`Slodoro — ${label}: ${describeSummary(summary)}`);
 }
 
 async function promptForSlackToken(forcePrompt: boolean = false): Promise<void> {

@@ -12,13 +12,23 @@ Slodoro is a VS Code extension implementing a Pomodoro-style focus timer that sy
 - Manual open-ended focus sessions (no fixed duration)
 - Everything the extension does is logged to the `Slodoro` output channel ("Slodoro: Show Log");
   raise its level to Debug/Trace from the output view to see state transitions and Slack calls
+- Daily and weekly statistics ("Slodoro: Statistics — Today" / "— This Week"): completed focus
+  sessions, hours focused and time spent on breaks. Only _fully completed_ phases are counted, so a
+  phase you ended with Stop/Skip — and open-ended manual focus — never inflate the numbers. The day
+  starts at local midnight, the week on Monday. Both entries can be hidden via
+  `slodoro.dailyStatsEnabled` / `slodoro.weeklyStatsEnabled`
+- Optional desktop (OS-level) notifications on phase transitions via `slodoro.osNotificationsEnabled`
+  — **Linux only**, requires `notify-send`; the Start/Later buttons stay in the editor notification
 - Automatically sets a Slack status text/emoji and enables DND while focused
 - Automatically clears Slack status and DND when focus ends
 - Slack API failures are non-fatal — a Slack outage never interrupts the timer
+- The whole Slack integration can be switched off with `slodoro.slackEnabled`; switching it off
+  clears the status and DND Slodoro had set and keeps the stored token
 
 ## Requirements
 
-A Slack user token with permission to update your profile status and DND settings. You will be prompted for it on first activation; it is stored securely in VS Code's `SecretStorage`, never in settings.
+Nothing, unless you use the Slack integration (it is on by default and can be disabled with
+`slodoro.slackEnabled`). For it you need a Slack user token with permission to update your profile status and DND settings. You will be prompted for it on first activation; it is stored securely in VS Code's `SecretStorage`, never in settings.
 
 ## How to Obtain a Slack Token
 
@@ -39,7 +49,7 @@ Provide this token when the extension prompts you in VS Code, or use the "Slodor
 
 ## Extension Settings
 
-This extension contributes settings under the `slodoro.*` namespace to configure focus/break durations, session count, and the Slack status text/emoji used during focus sessions.
+This extension contributes settings under the `slodoro.*` namespace to configure focus/break durations, session count, the Slack status text/emoji used during focus sessions, whether the Slack integration is used at all, whether the daily/weekly statistics entries are shown, and whether phase transitions also produce a desktop notification.
 
 ## Known Issues
 

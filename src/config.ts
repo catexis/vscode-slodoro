@@ -7,8 +7,12 @@ const DEFAULTS = {
 	longBreakDuration: 15,
 	sessionsBeforeLongBreak: 4,
 	longBreakEnabled: true,
+	slackEnabled: true,
 	slackStatusText: 'Focusing',
 	slackStatusEmoji: ':tomato:',
+	dailyStatsEnabled: true,
+	weeklyStatsEnabled: true,
+	osNotificationsEnabled: false,
 };
 
 function validateNumber(value: unknown, min: number, max: number, defaultValue: number): number {
@@ -48,8 +52,15 @@ export function getConfig(): SlodoroConfig {
 			DEFAULTS.sessionsBeforeLongBreak,
 		),
 		longBreakEnabled: config.get<boolean>('longBreakEnabled', DEFAULTS.longBreakEnabled),
+		slackEnabled: config.get<boolean>('slackEnabled', DEFAULTS.slackEnabled),
 		slackStatusText: config.get<string>('slackStatusText', DEFAULTS.slackStatusText),
 		slackStatusEmoji: config.get<string>('slackStatusEmoji', DEFAULTS.slackStatusEmoji),
+		dailyStatsEnabled: config.get<boolean>('dailyStatsEnabled', DEFAULTS.dailyStatsEnabled),
+		weeklyStatsEnabled: config.get<boolean>('weeklyStatsEnabled', DEFAULTS.weeklyStatsEnabled),
+		osNotificationsEnabled: config.get<boolean>(
+			'osNotificationsEnabled',
+			DEFAULTS.osNotificationsEnabled,
+		),
 	};
 }
 

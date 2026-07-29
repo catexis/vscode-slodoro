@@ -1,15 +1,35 @@
 import * as vscode from 'vscode';
-import { OWNER_STALE_MS, RUNNING_PHASES, TimerPhase, TimerState, phaseLabel } from './types';
+import {
+	OWNER_STALE_MS,
+	RUNNING_PHASES,
+	SlodoroConfig,
+	TimerPhase,
+	TimerState,
+	phaseLabel,
+} from './types';
 import { getConfig } from './config';
 import { loadStateIfChanged, saveState } from './state';
 import { activateFocus, deactivateFocus } from './slackIntegration';
 import { promptNextPhase } from './notifications';
 import { logDebug, logInfo, logTrace, logWarn } from './log';
 import { describePhase, remainingSeconds } from './cycle';
+import { recordCompletedPhase } from './history';
 
 const TICK_MS = 1000;
 /** How often the owning window refreshes its heartbeat in the shared state file. */
 const HEARTBEAT_MS = 5000;
+
+/** Fallback length for a phase started before the duration was persisted in the state. */
+function configuredSeconds(phase: TimerPhase, config: SlodoroConfig): number {
+	switch (phase) {
+		case TimerPhase.ShortBreak:
+			return config.shortBreakDuration * 60;
+		case TimerPhase.LongBreak:
+			return config.longBreakDuration * 60;
+		default:
+			return config.focusDuration * 60;
+	}
+}
 
 export function idleState(): TimerState {
 	return {
@@ -23,6 +43,7 @@ export function idleState(): TimerState {
 		ownerId: null,
 		ownerHeartbeat: 0,
 		revision: 0,
+		phaseDurationSeconds: null,
 	};
 }
 
@@ -199,6 +220,7 @@ export class PomodoroTimer {
 			phaseBeforePause: null,
 			pendingNext: null,
 			ownerId: this.windowId,
+			phaseDurationSeconds: null,
 		});
 		void activateFocus(null);
 	}
@@ -257,6 +279,7 @@ export class PomodoroTimer {
 			phaseBeforePause: null,
 			pendingNext: null,
 			ownerId: this.windowId,
+			phaseDurationSeconds: durationSeconds,
 		});
 		if (phase === TimerPhase.Focus) {
 			void activateFocus(Math.ceil(durationSeconds / 60));
@@ -384,6 +407,15 @@ export class PomodoroTimer {
 		}
 
 		patch.pendingNext = next;
+		patch.phaseDurationSeconds = null;
+		// Statistics count finished intervals only: a phase ended early by Skip/Stop is deliberately
+		// not recorded, so "hours worked" never includes time the user cut short.
+		if (reason === 'expired') {
+			recordCompletedPhase(
+				phase,
+				this.state.phaseDurationSeconds ?? configuredSeconds(phase, config),
+			);
+		}
 		// The label of the phase that just ended is taken from the state *before* the commit: a
 		// finished long break already reset the cycle counter.
 		const finishedLabel = describePhase(this.state, phase);

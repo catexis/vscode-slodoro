@@ -100,7 +100,22 @@ export const COMMANDS = {
 	SHOW_LOG: 'slodoro-code.showLog',
 	SHOW_DAY_STATS: 'slodoro-code.showDayStats',
 	SHOW_WEEK_STATS: 'slodoro-code.showWeekStats',
+	OPEN_SETTINGS: 'slodoro-code.openSettings',
+	REFRESH_VIEW: 'slodoro-code.refreshView',
 } as const;
+
+/** Id of the sidebar tree view (`contributes.views` in `package.json`). */
+export const VIEW_ID = 'slodoro.panel';
+/**
+ * Context key mirroring `TimerState.phase`, set on every state change so the view's toolbar
+ * buttons can be shown per phase through `when` clauses instead of being toggled from code.
+ */
+export const PHASE_CONTEXT_KEY = 'slodoro.phase';
+/**
+ * Mirrors `slodoro.slackEnabled`, so the Slack entries in the view's menu can be hidden by the same
+ * condition the tree hides them under instead of the two drifting apart.
+ */
+export const SLACK_ENABLED_CONTEXT_KEY = 'slodoro.slackEnabled';
 
 /** Human-readable phase label used in the status bar, notifications and logs. */
 export function phaseLabel(phase: TimerPhase): string {

@@ -16,6 +16,99 @@
 	],
 	"main": "./dist/extension.js",
 	"contributes": {
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "slodoro",
+					"title": "Slodoro",
+					"icon": "assets/activitybar-icon.svg"
+				}
+			]
+		},
+		"views": {
+			"slodoro": [
+				{
+					"id": "slodoro.panel",
+					"name": "Timer",
+					"icon": "assets/activitybar-icon.svg"
+				}
+			]
+		},
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "slodoro-code.refreshView",
+					"when": "false"
+				}
+			],
+			"view/title": [
+				{
+					"command": "slodoro-code.start",
+					"when": "view == slodoro.panel && (slodoro.phase == Idle || slodoro.phase == Paused)",
+					"group": "navigation@1"
+				},
+				{
+					"command": "slodoro-code.startPending",
+					"when": "view == slodoro.panel && slodoro.phase == Awaiting",
+					"group": "navigation@1"
+				},
+				{
+					"command": "slodoro-code.pause",
+					"when": "view == slodoro.panel && (slodoro.phase == Focus || slodoro.phase == ShortBreak || slodoro.phase == LongBreak)",
+					"group": "navigation@2"
+				},
+				{
+					"command": "slodoro-code.skip",
+					"when": "view == slodoro.panel && (slodoro.phase == Focus || slodoro.phase == ShortBreak || slodoro.phase == LongBreak)",
+					"group": "navigation@3"
+				},
+				{
+					"command": "slodoro-code.stop",
+					"when": "view == slodoro.panel && slodoro.phase != Idle",
+					"group": "navigation@4"
+				},
+				{
+					"command": "slodoro-code.openSettings",
+					"when": "view == slodoro.panel",
+					"group": "navigation@5"
+				},
+				{
+					"command": "slodoro-code.showMenu",
+					"when": "view == slodoro.panel",
+					"group": "1_slodoro"
+				},
+				{
+					"command": "slodoro-code.manualFocusOn",
+					"when": "view == slodoro.panel && slodoro.phase == Idle",
+					"group": "1_slodoro"
+				},
+				{
+					"command": "slodoro-code.manualFocusOff",
+					"when": "view == slodoro.panel && slodoro.phase == ManualFocus",
+					"group": "1_slodoro"
+				},
+				{
+					"command": "slodoro-code.resetSession",
+					"when": "view == slodoro.panel",
+					"group": "1_slodoro"
+				},
+				{
+					"command": "slodoro-code.setSlackToken",
+					"when": "view == slodoro.panel && slodoro.slackEnabled",
+					"group": "2_slodoro"
+				},
+				{
+					"command": "slodoro-code.showLog",
+					"when": "view == slodoro.panel",
+					"group": "2_slodoro"
+				},
+				{
+					"command": "slodoro-code.refreshView",
+					"when": "view == slodoro.panel",
+					"group": "2_slodoro"
+				}
+			]
+		},
 		"configuration": {
 			"title": "Slodoro",
 			"properties": {
@@ -87,55 +180,78 @@
 		"commands": [
 			{
 				"command": "slodoro-code.showMenu",
-				"title": "Slodoro: Menu"
+				"title": "Slodoro: Menu",
+				"icon": "$(list-unordered)"
 			},
 			{
 				"command": "slodoro-code.start",
-				"title": "Slodoro: Start"
+				"title": "Slodoro: Start",
+				"icon": "$(play)"
 			},
 			{
 				"command": "slodoro-code.pause",
-				"title": "Slodoro: Pause"
+				"title": "Slodoro: Pause",
+				"icon": "$(debug-pause)"
 			},
 			{
 				"command": "slodoro-code.stop",
-				"title": "Slodoro: Stop"
+				"title": "Slodoro: Stop",
+				"icon": "$(debug-stop)"
 			},
 			{
 				"command": "slodoro-code.skip",
-				"title": "Slodoro: Skip Phase"
+				"title": "Slodoro: Skip Phase",
+				"icon": "$(chevron-right)"
 			},
 			{
 				"command": "slodoro-code.manualFocusOn",
-				"title": "Slodoro: Manual Focus On"
+				"title": "Slodoro: Manual Focus On",
+				"icon": "$(flame)"
 			},
 			{
 				"command": "slodoro-code.manualFocusOff",
-				"title": "Slodoro: Manual Focus Off"
+				"title": "Slodoro: Manual Focus Off",
+				"icon": "$(circle-slash)"
 			},
 			{
 				"command": "slodoro-code.startPending",
-				"title": "Slodoro: Start Next Phase"
+				"title": "Slodoro: Start Next Phase",
+				"icon": "$(play)"
 			},
 			{
 				"command": "slodoro-code.resetSession",
-				"title": "Slodoro: Reset Cycle Counter"
+				"title": "Slodoro: Reset Cycle Counter",
+				"icon": "$(refresh)"
 			},
 			{
 				"command": "slodoro-code.showLog",
-				"title": "Slodoro: Show Log"
+				"title": "Slodoro: Show Log",
+				"icon": "$(output)"
 			},
 			{
 				"command": "slodoro-code.showDayStats",
-				"title": "Slodoro: Statistics — Today"
+				"title": "Slodoro: Statistics — Today",
+				"icon": "$(calendar)"
 			},
 			{
 				"command": "slodoro-code.showWeekStats",
-				"title": "Slodoro: Statistics — This Week"
+				"title": "Slodoro: Statistics — This Week",
+				"icon": "$(graph)"
 			},
 			{
 				"command": "slodoro-code.setSlackToken",
-				"title": "Slodoro: Set Slack Token"
+				"title": "Slodoro: Set Slack Token",
+				"icon": "$(key)"
+			},
+			{
+				"command": "slodoro-code.openSettings",
+				"title": "Slodoro: Open Settings",
+				"icon": "$(gear)"
+			},
+			{
+				"command": "slodoro-code.refreshView",
+				"title": "Slodoro: Refresh Panel",
+				"icon": "$(sync)"
 			}
 		]
 	},

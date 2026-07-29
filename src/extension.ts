@@ -2,7 +2,9 @@ import * as vscode from 'vscode';
 import {
 	COMMANDS,
 	OWNER_STALE_MS,
+	PHASE_CONTEXT_KEY,
 	RUNNING_PHASES,
+	SLACK_ENABLED_CONTEXT_KEY,
 	TimerPhase,
 	TimerState,
 	phaseLabel,
@@ -15,6 +17,7 @@ import { deactivateFocus } from './slackIntegration';
 import { getConfig, onConfigChange } from './config';
 import { PomodoroTimer, idleState } from './timer';
 import { createStatusBarItem, updateStatusBar } from './statusBar';
+import { createSidebar, updateSidebar } from './sidebar';
 import { showQuickPick } from './quickPick';
 import { promptResumeSession } from './notifications';
 import { createLogChannel, logDebug, logInfo } from './log';
@@ -47,6 +50,22 @@ export async function activate(context: vscode.ExtensionContext) {
 	timer = new PomodoroTimer(windowId, prepareInitialState(loadedState));
 	context.subscriptions.push(timer);
 	timer.logInitialState();
+
+	const { provider, view } = createSidebar(timer.getState());
+	context.subscriptions.push(view, provider);
+
+	// Single render path for both surfaces, plus the context key the view's toolbar buttons are
+	// shown by — so a phase change can never leave one of them behind.
+	const render = (state: TimerState) => {
+		updateStatusBar(statusBarItem, state);
+		updateSidebar(provider, view, state);
+		void vscode.commands.executeCommand('setContext', PHASE_CONTEXT_KEY, state.phase);
+		void vscode.commands.executeCommand(
+			'setContext',
+			SLACK_ENABLED_CONTEXT_KEY,
+			getConfig().slackEnabled,
+		);
+	};
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand(COMMANDS.SHOW_MENU, () => {
@@ -89,7 +108,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand(COMMANDS.SHOW_LOG, () => logChannel.show(true)),
 		vscode.commands.registerCommand(COMMANDS.SHOW_DAY_STATS, () => showStats('day')),
 		vscode.commands.registerCommand(COMMANDS.SHOW_WEEK_STATS, () => showStats('week')),
-		timer.onDidChangeState((state) => updateStatusBar(statusBarItem, state)),
+		vscode.commands.registerCommand(COMMANDS.OPEN_SETTINGS, () =>
+			vscode.commands.executeCommand('workbench.action.openSettings', 'slodoro'),
+		),
+		vscode.commands.registerCommand(COMMANDS.REFRESH_VIEW, () => render(timer.getState())),
+		timer.onDidChangeState((state) => render(state)),
 	);
 
 	context.subscriptions.push(
@@ -105,7 +128,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				void deactivateFocus({ force: true });
 			}
 			slackWasEnabled = config.slackEnabled;
-			updateStatusBar(statusBarItem, timer.getState());
+			render(timer.getState());
 		}),
 	);
 
@@ -115,12 +138,12 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.window.onDidChangeWindowState((windowState) => {
 			if (windowState.focused) {
 				logDebug('Window focused', { phase: timer.getState().phase });
-				updateStatusBar(statusBarItem, timer.getState());
+				render(timer.getState());
 			}
 		}),
 	);
 
-	updateStatusBar(statusBarItem, timer.getState());
+	render(timer.getState());
 
 	if (getConfig().slackEnabled) {
 		const tokenExists = await hasSlackToken();

@@ -13,13 +13,55 @@ import { logDebug, logError } from './log';
  * focus never produce an entry, so "hours worked" is always a sum of finished intervals.
  */
 let historyFilePath: string;
+/**
+ * Parsed entries plus the mtime they were parsed from. The sidebar re-renders once per second while
+ * a phase runs and asks the statistics groups for their children each time, so an uncached
+ * `loadHistory` meant parsing the whole file twice a second per window. Same gate as `state.ts`:
+ * a `stat` in the common case, a parse only when someone actually wrote.
+ */
+let cachedEntries: HistoryEntry[] | undefined;
+let cachedMtimeMs = -1;
 
 export function initHistory(context: vscode.ExtensionContext): void {
 	historyFilePath = path.join(context.globalStorageUri.fsPath, HISTORY_FILE_NAME);
+	cachedEntries = undefined;
+	cachedMtimeMs = -1;
 	logDebug('History store initialised', { file: historyFilePath });
 }
 
+/** Cached read, for the statistics. Callers that are about to write must use `readEntries`. */
 export function loadHistory(): HistoryEntry[] {
+	if (!historyFilePath) {
+		return [];
+	}
+	let mtimeMs: number;
+	try {
+		const stat = fs.statSync(historyFilePath, { throwIfNoEntry: false });
+		if (!stat) {
+			cachedEntries = [];
+			cachedMtimeMs = -1;
+			return cachedEntries;
+		}
+		mtimeMs = stat.mtimeMs;
+	} catch (error) {
+		logError('Failed to stat the history file', error);
+		return cachedEntries ?? [];
+	}
+
+	if (cachedEntries && mtimeMs === cachedMtimeMs) {
+		return cachedEntries;
+	}
+	cachedEntries = readEntries();
+	cachedMtimeMs = mtimeMs;
+	return cachedEntries;
+}
+
+/**
+ * Uncached parse of the file. `recordCompletedPhase` must not go through the cache: mtime
+ * resolution can be coarse, and unlike a stale timer state — which the next poll corrects — a
+ * history entry written by another window inside the same mtime tick would be lost for good.
+ */
+function readEntries(): HistoryEntry[] {
 	if (!historyFilePath) {
 		return [];
 	}
@@ -48,10 +90,12 @@ export function recordCompletedPhase(phase: TimerPhase, seconds: number): void {
 		return;
 	}
 	const entry: HistoryEntry = { phase, endedAt: Date.now(), seconds: Math.round(seconds) };
-	const entries = prune([...loadHistory(), entry]);
+	const entries = prune([...readEntries(), entry]);
 
 	try {
 		fs.writeFileSync(historyFilePath, JSON.stringify(entries), 'utf8');
+		cachedEntries = entries;
+		cachedMtimeMs = fs.statSync(historyFilePath).mtimeMs;
 		logDebug('Completed phase recorded', {
 			phase,
 			seconds: entry.seconds,

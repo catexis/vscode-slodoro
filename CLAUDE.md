@@ -17,6 +17,7 @@ Slodoro is a VS Code extension implementing a Pomodoro-style focus timer that sy
 - `npm run format` — Prettier write across ts/json/yaml/md
 
 Task runner shortcuts (`taskfile.yaml`, requires `task`):
+
 - `task codequality` — runs format + check-types + lint together
 - `task reinstall` — packages the extension with `vsce` and force-reinstalls it into the local VS Code (`code --install-extension`)
 - `task git:diff:get` — dumps `git diff master..HEAD` to `var/git.diff`
@@ -25,17 +26,28 @@ There is no unit test suite yet under `src/test`; `vscode-test` runs whatever is
 
 ## Architecture
 
-Entry point is `src/extension.ts` (`activate`/`deactivate`). On activation it wires up `state.ts` (global state) and `slack.ts` (secret storage + Slack API calls), then prompts the user for a Slack token if none is stored yet.
+Entry point is `src/extension.ts` (`activate`/`deactivate`). On activation it creates the log channel, wires up `state.ts` (the shared state file) and `slack.ts` (secret storage + Slack API calls), constructs the timer from the persisted state, registers the commands, and prompts for a Slack token if none is stored yet.
 
 Module responsibilities:
-- `src/types.ts` — shared types/enums and constants: `TimerPhase`, `TimerState`, `SlodoroConfig`, storage keys (`GLOBAL_STATE_TIMER_KEY`, `SECRET_STORAGE_SLACK_TOKEN_KEY`), and the `COMMANDS` map used to register/invoke all `slodoro-code.*` commands.
+
+- `src/types.ts` — shared types/enums and constants: `TimerPhase`, `TimerState`, `SlodoroConfig`, storage keys, `OWNER_STALE_MS`, and the `COMMANDS` map used to register/invoke all `slodoro-code.*` commands.
 - `src/config.ts` — reads and validates the `slodoro.*` VS Code settings (durations, session count, Slack status text/emoji) with clamped numeric ranges; `onConfigChange` subscribes to config changes scoped to the `slodoro` section.
-- `src/state.ts` — persists `TimerState` in `ExtensionContext.globalState` (synced via `setKeysForSync`), independent of Slack/timer logic.
+- `src/log.ts` — the `Slodoro` `LogOutputChannel` plus `logInfo/logDebug/logTrace/logWarn/logError`. Every command, phase transition, ownership change and Slack call is logged; each line is tagged with a short window id because several windows write to the channel.
+- `src/state.ts` — persists `TimerState` as JSON in `globalStorageUri/timer-state.json`, **not** in `globalState`: `globalState` is cached per window, so writes from one window are invisible to another until it reloads, which used to leave a second workspace window rendering a phase nobody would advance. `loadStateIfChanged()` gates a re-read on the file mtime so the 1 s poll is cheap.
+- `src/cycle.ts` — pure helpers over a `TimerState`: `effectivePhase`, `cyclePosition`, `describePhase` (`"Focus 3/4"`), `formatDuration`, `remainingSeconds`. Used by the status bar, quick pick, notifications and logs so the cycle position is described identically everywhere.
 - `src/slack.ts` — owns the Slack user token (stored in `SecretStorage`, never in settings) and raw Slack Web API calls (`users.profile.set`, `dnd.setSnooze`, `dnd.endSnooze`). Errors are logged to the output channel and surfaced once via a warning message (`hasShownErrorWarning` prevents spamming).
 - `src/slackIntegration.ts` — business-logic layer on top of `slack.ts`/`config.ts`: `activateFocus(durationMinutes)` sets status + DND together (using `Promise.allSettled` so one failure doesn't block the other), `deactivateFocus()` clears both. `durationMinutes === null` means an open-ended/manual focus session (no expiration, DND set to the 24h max).
-- `src/notifications.ts`, `src/quickPick.ts`, `src/statusBar.ts`, `src/timer.ts` — currently empty stubs; the timer engine, status bar UI, quick-pick menu, and notifications are not yet implemented even though corresponding commands (`showMenu`, `start`, `pause`, `stop`, `skip`, `manualFocusOn/Off`, `resetSession`) are already declared in `package.json`.
+- `src/timer.ts` — the `PomodoroTimer` state machine. One 1 s interval both counts down and polls the shared state file.
+- `src/statusBar.ts`, `src/quickPick.ts`, `src/notifications.ts` — UI over the state; all three render the cycle position via `cycle.ts`.
 
-When implementing the timer engine, follow the existing pattern of keeping Slack API calls out of the core timer/state modules — go through `slackIntegration.ts` so `activateFocus`/`deactivateFocus` stay the single integration point between the Pomodoro state machine and Slack.
+Two invariants the timer relies on — both were bug fixes, do not undo them:
+
+1. **Nothing blocks on a notification.** `showInformationMessage` only resolves when the user clicks or explicitly dismisses it; an ignored notification never resolves. So a completed phase moves to `TimerPhase.Awaiting` with `pendingNext` recorded _in the state_ first, and the prompt is fired afterwards without being awaited by the state machine. The status bar shows the pending phase (`$(bell) Short break?`), so the session can always be continued even if the notification was never seen. A prompt answer is applied only if `decisionEpoch` is unchanged — every user action bumps it, so a late answer cannot resurrect a phase the user already moved past.
+2. **Phase ownership is heartbeat-based.** `TimerState.ownerId` marks the window that advances the phase and talks to Slack (so N windows show one prompt, not N); the owner refreshes `ownerHeartbeat` every 5 s. Any window claims a running phase whose owner has been silent for `OWNER_STALE_MS` or whose `ownerId` is `null`, which is what makes a phase survive closing the window that started it. On shutdown the owner _releases_ ownership instead of pausing the session, since another workspace window may still be running it.
+
+`stop()` ends the current interval but keeps `completedFocusSessions`; only `resetSession()` clears the cycle. A completed long break resets it.
+
+Keep Slack API calls out of the core timer/state modules — go through `slackIntegration.ts` so `activateFocus`/`deactivateFocus` stay the single integration point between the Pomodoro state machine and Slack.
 
 ## Conventions
 

@@ -93,8 +93,16 @@
 				"title": "Slodoro: Manual Focus Off"
 			},
 			{
+				"command": "slodoro-code.startPending",
+				"title": "Slodoro: Start Next Phase"
+			},
+			{
 				"command": "slodoro-code.resetSession",
-				"title": "Slodoro: Reset Session"
+				"title": "Slodoro: Reset Cycle Counter"
+			},
+			{
+				"command": "slodoro-code.showLog",
+				"title": "Slodoro: Show Log"
 			},
 			{
 				"command": "slodoro-code.setSlackToken",

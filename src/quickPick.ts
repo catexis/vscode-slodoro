@@ -1,5 +1,8 @@
 import * as vscode from 'vscode';
 import { RUNNING_PHASES, TimerPhase, TimerState, COMMANDS } from './types';
+import { describePhase, formatDuration, remainingSeconds } from './cycle';
+import { getConfig } from './config';
+import { logDebug } from './log';
 
 interface QuickPickAction extends vscode.QuickPickItem {
 	command: string;
@@ -8,10 +11,23 @@ interface QuickPickAction extends vscode.QuickPickItem {
 function buildItems(state: TimerState): QuickPickAction[] {
 	const items: QuickPickAction[] = [];
 
+	if (state.phase === TimerPhase.Awaiting && state.pendingNext) {
+		items.push({
+			label: `$(play) Start ${describePhase(state, state.pendingNext).toLowerCase()}`,
+			description: 'Begin the phase waiting to start',
+			command: COMMANDS.START_PENDING,
+		});
+		items.push({
+			label: '$(circle-slash) Skip it',
+			description: 'Decline and return to idle',
+			command: COMMANDS.SKIP,
+		});
+	}
+
 	if (state.phase === TimerPhase.Idle) {
 		items.push({
 			label: '$(play) Start',
-			description: 'Begin a focus session',
+			description: `Begin ${describePhase(state, TimerPhase.Focus).toLowerCase()}`,
 			command: COMMANDS.START,
 		});
 	}
@@ -19,7 +35,7 @@ function buildItems(state: TimerState): QuickPickAction[] {
 	if (state.phase === TimerPhase.Paused) {
 		items.push({
 			label: '$(play) Resume',
-			description: 'Resume the paused session',
+			description: `${describePhase(state)} — ${formatDuration(remainingSeconds(state))} left`,
 			command: COMMANDS.START,
 		});
 	}
@@ -30,21 +46,18 @@ function buildItems(state: TimerState): QuickPickAction[] {
 			description: 'Pause the current phase',
 			command: COMMANDS.PAUSE,
 		});
+		items.push({
+			label: '$(chevron-right) Skip Phase',
+			description: 'End the current phase early and move on',
+			command: COMMANDS.SKIP,
+		});
 	}
 
 	if (state.phase !== TimerPhase.Idle) {
 		items.push({
 			label: '$(stop) Stop',
-			description: 'Stop and return to idle',
+			description: 'Stop this interval (the cycle counter is kept)',
 			command: COMMANDS.STOP,
-		});
-	}
-
-	if (RUNNING_PHASES.includes(state.phase)) {
-		items.push({
-			label: '$(chevron-right) Skip Phase',
-			description: 'End the current phase early',
-			command: COMMANDS.SKIP,
 		});
 	}
 
@@ -64,29 +77,37 @@ function buildItems(state: TimerState): QuickPickAction[] {
 		});
 	}
 
-	if (!(state.phase === TimerPhase.Idle && state.completedFocusSessions === 0)) {
+	if (state.completedFocusSessions > 0) {
 		items.push({
-			label: '$(refresh) Reset Session Counter',
-			description: 'Reset completed focus session count',
+			label: '$(refresh) Reset Cycle Counter',
+			description: `Currently ${state.completedFocusSessions}/${getConfig().sessionsBeforeLongBreak} focus sessions done`,
 			command: COMMANDS.RESET_SESSION,
 		});
 	}
 
-	items.push({
-		label: '$(key) Set Slack Token',
-		description: 'Configure the Slack user token',
-		command: COMMANDS.SET_SLACK_TOKEN,
-	});
+	items.push(
+		{
+			label: '$(output) Show Log',
+			description: 'Open the Slodoro output channel',
+			command: COMMANDS.SHOW_LOG,
+		},
+		{
+			label: '$(key) Set Slack Token',
+			description: 'Configure the Slack user token',
+			command: COMMANDS.SET_SLACK_TOKEN,
+		},
+	);
 
 	return items;
 }
 
 export async function showQuickPick(state: TimerState): Promise<void> {
 	const selection = await vscode.window.showQuickPick(buildItems(state), {
-		placeHolder: 'Slodoro: select an action',
+		placeHolder: `Slodoro — ${describePhase(state)}`,
 	});
 
 	if (selection) {
+		logDebug('Menu action selected', { command: selection.command });
 		await vscode.commands.executeCommand(selection.command);
 	}
 }

@@ -1,28 +1,32 @@
 import * as vscode from 'vscode';
+import { logDebug } from './log';
 
-export async function promptBreakStart(breakType: 'short' | 'long'): Promise<boolean> {
+/**
+ * Offers the next phase. Resolves to `undefined` when the notification was dismissed or auto-hidden
+ * without an answer — the caller keeps the offer pending instead of treating silence as "no".
+ */
+export async function promptNextPhase(
+	finishedLabel: string,
+	nextLabel: string,
+): Promise<boolean | undefined> {
+	logDebug('Prompting for the next phase', { finished: finishedLabel, next: nextLabel });
 	const selection = await vscode.window.showInformationMessage(
-		`Focus complete. Start ${breakType} break?`,
-		'Yes',
-		'No',
+		`Slodoro: ${finishedLabel} complete. Start ${nextLabel.toLowerCase()}?`,
+		'Start',
+		'Later',
 	);
-	return selection === 'Yes';
+
+	if (selection === undefined) {
+		return undefined;
+	}
+	return selection === 'Start';
 }
 
-export async function promptFocusStart(): Promise<boolean> {
+export async function promptResumeSession(phase: string, remaining: string): Promise<boolean> {
 	const selection = await vscode.window.showInformationMessage(
-		'Break over. Start next focus?',
-		'Yes',
-		'No',
-	);
-	return selection === 'Yes';
-}
-
-export async function promptResumeSession(remaining: string): Promise<boolean> {
-	const selection = await vscode.window.showInformationMessage(
-		`Slodoro: unfinished session (${remaining} left). Resume?`,
-		'Yes',
+		`Slodoro: unfinished ${phase} (${remaining} left). Resume?`,
+		'Resume',
 		'Discard',
 	);
-	return selection === 'Yes';
+	return selection === 'Resume';
 }

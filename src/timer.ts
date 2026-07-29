@@ -1,13 +1,17 @@
 import * as vscode from 'vscode';
-import { RUNNING_PHASES, TimerPhase, TimerState } from './types';
+import { OWNER_STALE_MS, RUNNING_PHASES, TimerPhase, TimerState, phaseLabel } from './types';
 import { getConfig } from './config';
-import { saveState } from './state';
+import { loadStateIfChanged, saveState } from './state';
 import { activateFocus, deactivateFocus } from './slackIntegration';
-import { promptBreakStart, promptFocusStart } from './notifications';
+import { promptNextPhase } from './notifications';
+import { logDebug, logInfo, logTrace, logWarn } from './log';
+import { describePhase, remainingSeconds } from './cycle';
 
 const TICK_MS = 1000;
+/** How often the owning window refreshes its heartbeat in the shared state file. */
+const HEARTBEAT_MS = 5000;
 
-function idleState(): TimerState {
+export function idleState(): TimerState {
 	return {
 		phase: TimerPhase.Idle,
 		endTimestamp: null,
@@ -15,23 +19,21 @@ function idleState(): TimerState {
 		completedFocusSessions: 0,
 		totalCompletedFocusSessions: 0,
 		phaseBeforePause: null,
-		ownerId: undefined,
+		pendingNext: null,
+		ownerId: null,
+		ownerHeartbeat: 0,
+		revision: 0,
 	};
 }
 
 export class PomodoroTimer {
 	private state: TimerState;
 	private intervalHandle: ReturnType<typeof setInterval> | undefined;
+	private lastHeartbeat = 0;
 	/**
-	 * Set while a phase-transition prompt is open. The phase intentionally stays `Focus`/
-	 * `*Break` then (so the Slack status keeps applying, per spec), which would otherwise let
-	 * `skip()` re-enter `onPhaseComplete` and double-count the session.
-	 */
-	private awaitingDecision = false;
-	/**
-	 * Bumped whenever the session is cancelled from outside. A prompt that resolves after its
-	 * epoch changed is stale — `stop()` must win over a late "Yes" that would start a break
-	 * for a session the user already ended.
+	 * Bumped by every user action. A phase-transition prompt whose epoch changed while it was
+	 * open is stale: the user already did something else, so its answer must be ignored. Nothing
+	 * ever *blocks* on a prompt — an ignored notification used to leave the timer unresponsive.
 	 */
 	private decisionEpoch = 0;
 	private readonly stateChangeEmitter = new vscode.EventEmitter<TimerState>();
@@ -42,16 +44,9 @@ export class PomodoroTimer {
 		initialState?: TimerState,
 	) {
 		this.state = initialState ?? idleState();
-		if (this.state.endTimestamp !== null) {
-			this.ensureInterval();
-		}
-	}
-
-	/** True when this window owns the running phase and may advance it / call Slack. */
-	private isOwner(): boolean {
-		// Legacy state (or state written before ownership existed) has no owner — claim it
-		// rather than leaving the phase stuck with nobody to complete it.
-		return this.state.ownerId === undefined || this.state.ownerId === this.windowId;
+		// The interval also polls the shared state file, so it runs even while idle: another
+		// window may start a session at any moment.
+		this.intervalHandle = setInterval(() => this.tick(), TICK_MS);
 	}
 
 	getState(): TimerState {
@@ -59,101 +54,150 @@ export class PomodoroTimer {
 	}
 
 	dispose(): void {
-		this.stopInterval();
+		if (this.intervalHandle) {
+			clearInterval(this.intervalHandle);
+			this.intervalHandle = undefined;
+		}
 		this.stateChangeEmitter.dispose();
 	}
 
+	/** True when this window may advance the phase and talk to Slack. */
+	private isOwner(): boolean {
+		return this.state.ownerId === null || this.state.ownerId === this.windowId;
+	}
+
+	private isOwnerStale(): boolean {
+		return this.state.ownerId !== null && Date.now() - this.state.ownerHeartbeat > OWNER_STALE_MS;
+	}
+
 	start(): void {
-		if (this.awaitingDecision) {
-			return;
-		}
+		this.decisionEpoch++;
 		const config = getConfig();
 
-		if (this.state.phase === TimerPhase.Idle || this.state.phase === TimerPhase.ManualFocus) {
-			// Перехват ручного режима: активный бессрочный фокус заменяется таймером Pomodoro.
-			this.beginPhase(TimerPhase.Focus, config.focusDuration * 60);
-			void activateFocus(config.focusDuration);
-			return;
-		}
-
-		if (this.state.phase === TimerPhase.Paused) {
-			const remainingSeconds = this.state.frozenRemaining ?? 0;
-			const resumedPhase = this.state.phaseBeforePause ?? TimerPhase.Focus;
-
-			this.setState({
-				phase: resumedPhase,
-				endTimestamp: Date.now() + remainingSeconds * 1000,
-				frozenRemaining: null,
-				phaseBeforePause: null,
-				ownerId: this.windowId,
-			});
-			this.ensureInterval();
-
-			if (resumedPhase === TimerPhase.Focus) {
-				void activateFocus(Math.ceil(remainingSeconds / 60));
+		switch (this.state.phase) {
+			case TimerPhase.Awaiting:
+				this.startPending();
+				return;
+			case TimerPhase.Paused: {
+				const remaining = this.state.frozenRemaining ?? 0;
+				const resumed = this.state.phaseBeforePause ?? TimerPhase.Focus;
+				logInfo('Resuming paused phase', { phase: resumed, remaining });
+				this.commit({
+					phase: resumed,
+					endTimestamp: Date.now() + remaining * 1000,
+					frozenRemaining: null,
+					phaseBeforePause: null,
+					pendingNext: null,
+					ownerId: this.windowId,
+				});
+				if (resumed === TimerPhase.Focus) {
+					void activateFocus(Math.ceil(remaining / 60));
+				}
+				return;
 			}
+			case TimerPhase.Idle:
+			case TimerPhase.ManualFocus:
+				// Starting a Pomodoro from manual mode intentionally replaces the open-ended focus.
+				logInfo('Starting focus', { from: this.state.phase, minutes: config.focusDuration });
+				this.beginPhase(TimerPhase.Focus, config.focusDuration * 60);
+				return;
+			default:
+				logDebug('Start ignored: a phase is already running', { phase: this.state.phase });
 		}
 	}
 
-	pause(): void {
-		if (this.awaitingDecision || !RUNNING_PHASES.includes(this.state.phase)) {
+	/** Starts the phase offered after a completed one (`Awaiting`). */
+	startPending(): void {
+		if (this.state.phase !== TimerPhase.Awaiting || this.state.pendingNext === null) {
+			logDebug('No pending phase to start', { phase: this.state.phase });
 			return;
 		}
+		this.decisionEpoch++;
+		const next = this.state.pendingNext;
+		const config = getConfig();
+		const minutes =
+			next === TimerPhase.Focus
+				? config.focusDuration
+				: next === TimerPhase.LongBreak
+					? config.longBreakDuration
+					: config.shortBreakDuration;
 
-		const remainingSeconds = this.state.endTimestamp
-			? Math.max(0, Math.round((this.state.endTimestamp - Date.now()) / 1000))
-			: 0;
+		logInfo('Starting pending phase', { phase: next, minutes });
+		this.beginPhase(next, minutes * 60);
+	}
 
-		this.stopInterval();
-		this.setState({
+	pause(): void {
+		if (!RUNNING_PHASES.includes(this.state.phase)) {
+			logDebug('Pause ignored: no running phase', { phase: this.state.phase });
+			return;
+		}
+		this.decisionEpoch++;
+		const remaining = remainingSeconds(this.state);
+		logInfo('Pausing', { phase: this.state.phase, remaining });
+		this.commit({
 			phase: TimerPhase.Paused,
 			phaseBeforePause: this.state.phase,
 			endTimestamp: null,
-			frozenRemaining: remainingSeconds,
+			frozenRemaining: remaining,
+			ownerId: this.windowId,
 		});
 	}
 
 	/**
-	 * Pause triggered by VS Code shutting down, not by the user. A follower window closing
-	 * must not pause a session that another window is still running.
+	 * Stops the current phase without resetting the long-break cycle: the user asked to end this
+	 * interval, not to throw away the sessions already completed.
 	 */
-	pauseOnShutdown(): void {
-		if (this.isOwner()) {
-			this.pause();
-		}
-	}
-
 	stop(): void {
 		if (this.state.phase === TimerPhase.Idle) {
+			logDebug('Stop ignored: already idle');
 			return;
 		}
-
 		this.decisionEpoch++;
-		this.stopInterval();
-		this.setState({
-			...idleState(),
-			totalCompletedFocusSessions: this.state.totalCompletedFocusSessions,
+		logInfo('Stopping current phase', {
+			phase: this.state.phase,
+			keptSessions: this.state.completedFocusSessions,
+		});
+		this.commit({
+			phase: TimerPhase.Idle,
+			endTimestamp: null,
+			frozenRemaining: null,
+			phaseBeforePause: null,
+			pendingNext: null,
+			ownerId: null,
 		});
 		void deactivateFocus();
 	}
 
 	skip(): void {
-		if (this.awaitingDecision || !RUNNING_PHASES.includes(this.state.phase)) {
+		if (this.state.phase === TimerPhase.Awaiting) {
+			// Nothing is running; skipping the offer means declining it.
+			logInfo('Declining the pending phase', { pending: this.state.pendingNext });
+			this.decisionEpoch++;
+			this.commit({ phase: TimerPhase.Idle, pendingNext: null, ownerId: null });
 			return;
 		}
-		void this.onPhaseComplete();
+		if (!RUNNING_PHASES.includes(this.state.phase)) {
+			logDebug('Skip ignored: no running phase', { phase: this.state.phase });
+			return;
+		}
+		this.decisionEpoch++;
+		this.claimOwnership('skip requested in this window');
+		this.completePhase('skipped');
 	}
 
 	manualFocusOn(): void {
 		if (this.state.phase !== TimerPhase.Idle) {
+			logDebug('Manual focus ignored: timer is busy', { phase: this.state.phase });
 			return;
 		}
-
-		this.setState({
+		this.decisionEpoch++;
+		logInfo('Manual focus on');
+		this.commit({
 			phase: TimerPhase.ManualFocus,
 			endTimestamp: null,
 			frozenRemaining: null,
 			phaseBeforePause: null,
+			pendingNext: null,
 			ownerId: this.windowId,
 		});
 		void activateFocus(null);
@@ -163,149 +207,242 @@ export class PomodoroTimer {
 		if (this.state.phase !== TimerPhase.ManualFocus) {
 			return;
 		}
-
-		this.setState({ phase: TimerPhase.Idle, endTimestamp: null, frozenRemaining: null });
+		this.decisionEpoch++;
+		logInfo('Manual focus off');
+		this.commit({
+			phase: TimerPhase.Idle,
+			endTimestamp: null,
+			frozenRemaining: null,
+			ownerId: null,
+		});
 		void deactivateFocus();
 	}
 
+	/** Resets the position inside the long-break cycle, keeping the lifetime total. */
 	resetSession(): void {
-		this.setState({ completedFocusSessions: 0 });
+		logInfo('Resetting the cycle counter', { was: this.state.completedFocusSessions });
+		this.commit({ completedFocusSessions: 0 });
 	}
 
-	/** Reconciles local state with a state loaded from `globalState` (e.g. on window focus). */
-	syncFromExternal(state: TimerState): void {
-		if (this.awaitingDecision) {
-			// This window is mid-transition and holds the authoritative state; adopting the
-			// stored (pre-transition) state here would resurrect the phase we just ended.
-			return;
-		}
+	/** Adopts a state loaded from the shared store (activation, window focus, poll). */
+	adopt(state: TimerState, reason: string): void {
+		logDebug('Adopting shared state', {
+			reason,
+			phase: state.phase,
+			revision: state.revision,
+			owner: state.ownerId ?? 'none',
+		});
 		this.state = state;
-		if (state.endTimestamp !== null) {
-			this.ensureInterval();
-		} else {
-			this.stopInterval();
-		}
 		this.stateChangeEmitter.fire(this.state);
 	}
 
+	/**
+	 * Releases ownership on window shutdown, leaving the phase running: another open window claims
+	 * it on its next tick. Pausing here instead would stop a session the user is still running in
+	 * a different workspace window.
+	 */
+	releaseOwnership(): void {
+		if (this.state.ownerId !== this.windowId || !RUNNING_PHASES.includes(this.state.phase)) {
+			return;
+		}
+		logInfo('Releasing ownership of the running phase on shutdown', { phase: this.state.phase });
+		this.commit({ ownerId: null }, { heartbeat: false });
+	}
+
 	private beginPhase(phase: TimerPhase, durationSeconds: number): void {
-		this.setState({
+		this.commit({
 			phase,
 			endTimestamp: Date.now() + durationSeconds * 1000,
 			frozenRemaining: null,
 			phaseBeforePause: null,
+			pendingNext: null,
 			ownerId: this.windowId,
 		});
-		this.ensureInterval();
+		if (phase === TimerPhase.Focus) {
+			void activateFocus(Math.ceil(durationSeconds / 60));
+		} else {
+			void deactivateFocus();
+		}
 	}
 
-	private ensureInterval(): void {
-		if (this.intervalHandle) {
+	private claimOwnership(reason: string): void {
+		if (this.state.ownerId === this.windowId) {
 			return;
 		}
-		this.intervalHandle = setInterval(() => this.tick(), TICK_MS);
+		logInfo('Claiming ownership of the current phase', {
+			reason,
+			previousOwner: this.state.ownerId ?? 'none',
+			phase: this.state.phase,
+		});
+		this.commit({ ownerId: this.windowId });
 	}
 
-	private stopInterval(): void {
-		if (this.intervalHandle) {
-			clearInterval(this.intervalHandle);
-			this.intervalHandle = undefined;
+	private commit(partial: Partial<TimerState>, options?: { heartbeat?: boolean }): void {
+		const ownerId = partial.ownerId !== undefined ? partial.ownerId : this.state.ownerId;
+		const owned = ownerId === this.windowId;
+		this.state = {
+			...this.state,
+			...partial,
+			ownerHeartbeat:
+				owned && options?.heartbeat !== false ? Date.now() : this.state.ownerHeartbeat,
+			revision: this.state.revision + 1,
+		};
+		if (owned) {
+			this.lastHeartbeat = Date.now();
 		}
-	}
-
-	private setState(partial: Partial<TimerState>): void {
-		this.state = { ...this.state, ...partial };
-		void saveState(this.state);
+		saveState(this.state);
 		this.stateChangeEmitter.fire(this.state);
 	}
 
 	private tick(): void {
-		if (this.state.endTimestamp === null) {
+		this.pollSharedState();
+
+		const running = RUNNING_PHASES.includes(this.state.phase);
+
+		if (!running) {
 			return;
 		}
 
-		const remaining = this.state.endTimestamp - Date.now();
-		if (remaining <= 0) {
+		// Self-healing takeover: the window that started this phase is gone (closed, crashed, or a
+		// workspace window the user shut down), so nobody would otherwise advance the phase. The
+		// claim is written to the shared state so the remaining windows settle on one owner.
+		if (this.state.ownerId === null) {
+			this.claimOwnership('the phase is running without an owner');
+		} else if (this.isOwnerStale()) {
+			this.claimOwnership('the previous owner stopped sending heartbeats');
+		}
+
+		// Publishing the heartbeat must not short-circuit the expiry check below, or a phase that
+		// ends on the same tick would linger for another second.
+		if (this.isOwner() && Date.now() - this.lastHeartbeat >= HEARTBEAT_MS) {
+			this.commit({ ownerId: this.windowId });
+			logTrace('Heartbeat', { phase: this.state.phase, remaining: remainingSeconds(this.state) });
+		}
+
+		if (this.state.endTimestamp !== null && this.state.endTimestamp - Date.now() <= 0) {
 			if (!this.isOwner()) {
-				// A follower window stops counting and waits for the owner's decision, which
-				// arrives via `syncFromExternal` on the next window focus.
-				this.stopInterval();
-				this.stateChangeEmitter.fire(this.state);
+				// The owner is alive; it will publish the transition and we will pick it up.
+				logTrace('Phase expired but another window owns it', { owner: this.state.ownerId });
 				return;
 			}
-			void this.onPhaseComplete();
+			this.completePhase('expired');
 			return;
 		}
 
 		this.stateChangeEmitter.fire(this.state);
 	}
 
-	private async onPhaseComplete(): Promise<void> {
-		this.stopInterval();
-		const phase = this.state.phase;
+	private pollSharedState(): void {
+		const external = loadStateIfChanged();
+		if (!external) {
+			return;
+		}
+		if (external.revision <= this.state.revision && external.ownerId === this.state.ownerId) {
+			logTrace('Ignoring an older shared state', {
+				external: external.revision,
+				local: this.state.revision,
+			});
+			return;
+		}
+		this.adopt(external, 'shared state changed');
+	}
 
+	/**
+	 * Ends the running phase and *records the offer for the next one in the state* before showing
+	 * any notification. The state machine never waits on the notification, so a dismissed or
+	 * ignored prompt leaves the timer fully usable (the status bar shows what is on offer).
+	 */
+	private completePhase(reason: 'expired' | 'skipped'): void {
+		const phase = this.state.phase;
 		if (!RUNNING_PHASES.includes(phase)) {
 			return;
 		}
 
-		this.awaitingDecision = true;
-		try {
-			if (phase === TimerPhase.Focus) {
-				await this.onFocusComplete();
-			} else {
-				await this.onBreakComplete();
-			}
-		} finally {
-			this.awaitingDecision = false;
-		}
-	}
-
-	private async onFocusComplete(): Promise<void> {
 		const config = getConfig();
-		const completedFocusSessions = this.state.completedFocusSessions + 1;
-		const totalCompletedFocusSessions = (this.state.totalCompletedFocusSessions ?? 0) + 1;
-		const isLongBreak =
-			config.longBreakEnabled && completedFocusSessions % config.sessionsBeforeLongBreak === 0;
+		let next: TimerPhase;
+		const patch: Partial<TimerState> = {
+			phase: TimerPhase.Awaiting,
+			endTimestamp: null,
+			frozenRemaining: null,
+			phaseBeforePause: null,
+			ownerId: this.windowId,
+		};
 
-		this.setState({ completedFocusSessions, totalCompletedFocusSessions });
-
-		const epoch = this.decisionEpoch;
-		const shouldStartBreak = await promptBreakStart(isLongBreak ? 'long' : 'short');
-
-		if (epoch !== this.decisionEpoch) {
-			return; // Session was stopped while the prompt was open; `stop()` already cleaned up.
-		}
-
-		void deactivateFocus();
-
-		if (!shouldStartBreak) {
-			this.setState({ phase: TimerPhase.Idle, endTimestamp: null });
-			return;
-		}
-
-		const freshConfig = getConfig();
-		if (isLongBreak) {
-			this.beginPhase(TimerPhase.LongBreak, freshConfig.longBreakDuration * 60);
+		if (phase === TimerPhase.Focus) {
+			const completedFocusSessions = this.state.completedFocusSessions + 1;
+			patch.completedFocusSessions = completedFocusSessions;
+			patch.totalCompletedFocusSessions = this.state.totalCompletedFocusSessions + 1;
+			const isLongBreak =
+				config.longBreakEnabled && completedFocusSessions % config.sessionsBeforeLongBreak === 0;
+			next = isLongBreak ? TimerPhase.LongBreak : TimerPhase.ShortBreak;
 		} else {
-			this.beginPhase(TimerPhase.ShortBreak, freshConfig.shortBreakDuration * 60);
+			// The long break closes the cycle, so the next focus is numbered 1/N again.
+			if (phase === TimerPhase.LongBreak) {
+				patch.completedFocusSessions = 0;
+			}
+			next = TimerPhase.Focus;
 		}
+
+		patch.pendingNext = next;
+		// The label of the phase that just ended is taken from the state *before* the commit: a
+		// finished long break already reset the cycle counter.
+		const finishedLabel = describePhase(this.state, phase);
+		logInfo('Phase complete', {
+			phase: finishedLabel,
+			reason,
+			next,
+			cycle: `${patch.completedFocusSessions ?? this.state.completedFocusSessions}/${config.sessionsBeforeLongBreak}`,
+		});
+		this.commit(patch);
+
+		if (phase === TimerPhase.Focus) {
+			void deactivateFocus();
+		}
+
+		void this.offerNextPhase(finishedLabel, next);
 	}
 
-	private async onBreakComplete(): Promise<void> {
+	private async offerNextPhase(finishedLabel: string, next: TimerPhase): Promise<void> {
 		const epoch = this.decisionEpoch;
-		const shouldStartFocus = await promptFocusStart();
+		const accepted = await promptNextPhase(finishedLabel, describePhase(this.state, next));
 
 		if (epoch !== this.decisionEpoch) {
-			return; // Session was stopped while the prompt was open.
+			logDebug('Prompt answer ignored: the user acted on the timer meanwhile', {
+				answer: accepted ? 'start' : 'later',
+			});
+			return;
 		}
-
-		if (!shouldStartFocus) {
-			this.setState({ phase: TimerPhase.Idle, endTimestamp: null });
+		if (this.state.phase !== TimerPhase.Awaiting || this.state.pendingNext !== next) {
+			logDebug('Prompt answer ignored: the pending phase changed', { phase: this.state.phase });
+			return;
+		}
+		if (accepted === undefined) {
+			logDebug('Prompt dismissed; the pending phase stays on offer', { pending: next });
 			return;
 		}
 
-		const config = getConfig();
-		this.beginPhase(TimerPhase.Focus, config.focusDuration * 60);
-		void activateFocus(config.focusDuration);
+		if (accepted) {
+			this.startPending();
+			return;
+		}
+		logInfo('Next phase declined', { phase: phaseLabel(next) });
+		this.commit({ phase: TimerPhase.Idle, pendingNext: null, ownerId: null });
+	}
+
+	/** Logs a one-line summary of the state this window starts with. */
+	logInitialState(): void {
+		const state = this.state;
+		logInfo('Timer initialised', {
+			phase: state.phase,
+			describe: describePhase(state),
+			remaining: remainingSeconds(state),
+			owner: state.ownerId ?? 'none',
+			ownerAlive: state.ownerId !== null && !this.isOwnerStale(),
+			cycleDone: state.completedFocusSessions,
+			total: state.totalCompletedFocusSessions,
+		});
+		if (state.ownerId !== null && state.ownerId !== this.windowId && !this.isOwnerStale()) {
+			logWarn('Another window owns the running phase; this window renders it read-only');
+		}
 	}
 }

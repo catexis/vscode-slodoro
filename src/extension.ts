@@ -1,161 +1,198 @@
 import * as vscode from 'vscode';
-import { COMMANDS, RUNNING_PHASES, TimerPhase, TimerState } from './types';
+import {
+	COMMANDS,
+	OWNER_STALE_MS,
+	RUNNING_PHASES,
+	TimerPhase,
+	TimerState,
+	phaseLabel,
+} from './types';
 import { initState, loadState, clearState } from './state';
 import { initSlack, hasSlackToken, setToken } from './slack';
 import { deactivateFocus } from './slackIntegration';
-import { onConfigChange } from './config';
-import { PomodoroTimer } from './timer';
+import { getConfig, onConfigChange } from './config';
+import { PomodoroTimer, idleState } from './timer';
 import { createStatusBarItem, updateStatusBar } from './statusBar';
 import { showQuickPick } from './quickPick';
 import { promptResumeSession } from './notifications';
+import { createLogChannel, logDebug, logInfo } from './log';
+import { describePhase, formatDuration, remainingSeconds } from './cycle';
 
-let outputChannel: vscode.OutputChannel;
+let logChannel: vscode.LogOutputChannel;
 let timer: PomodoroTimer;
 
 export async function activate(context: vscode.ExtensionContext) {
-	// 1. OutputChannel
-	outputChannel = vscode.window.createOutputChannel('Slodoro');
-	context.subscriptions.push(outputChannel);
+	const windowId = vscode.env.sessionId;
+	logChannel = createLogChannel(windowId);
+	context.subscriptions.push(logChannel);
+	logInfo('Activating Slodoro', {
+		windowId,
+		workspace: vscode.workspace.name ?? 'none',
+		config: JSON.stringify(getConfig()),
+	});
 
 	initState(context);
-	initSlack(context, outputChannel);
+	initSlack(context);
 
-	// 3. Status bar item
 	const statusBarItem = createStatusBarItem();
 	context.subscriptions.push(statusBarItem);
 
-	// 4. Slack token check
+	const loadedState = loadState();
+	timer = new PomodoroTimer(windowId, prepareInitialState(loadedState));
+	context.subscriptions.push(timer);
+	timer.logInitialState();
+
+	context.subscriptions.push(
+		vscode.commands.registerCommand(COMMANDS.SHOW_MENU, () => {
+			logDebug('Command: showMenu');
+			return showQuickPick(timer.getState());
+		}),
+		vscode.commands.registerCommand(COMMANDS.START, () => {
+			logDebug('Command: start');
+			timer.start();
+		}),
+		vscode.commands.registerCommand(COMMANDS.START_PENDING, () => {
+			logDebug('Command: startPending');
+			timer.startPending();
+		}),
+		vscode.commands.registerCommand(COMMANDS.PAUSE, () => {
+			logDebug('Command: pause');
+			timer.pause();
+		}),
+		vscode.commands.registerCommand(COMMANDS.STOP, () => {
+			logDebug('Command: stop');
+			timer.stop();
+		}),
+		vscode.commands.registerCommand(COMMANDS.SKIP, () => {
+			logDebug('Command: skip');
+			timer.skip();
+		}),
+		vscode.commands.registerCommand(COMMANDS.MANUAL_FOCUS_ON, () => {
+			logDebug('Command: manualFocusOn');
+			timer.manualFocusOn();
+		}),
+		vscode.commands.registerCommand(COMMANDS.MANUAL_FOCUS_OFF, () => {
+			logDebug('Command: manualFocusOff');
+			timer.manualFocusOff();
+		}),
+		vscode.commands.registerCommand(COMMANDS.RESET_SESSION, () => {
+			logDebug('Command: resetSession');
+			timer.resetSession();
+		}),
+		vscode.commands.registerCommand(COMMANDS.SET_SLACK_TOKEN, () => promptForSlackToken(true)),
+		vscode.commands.registerCommand(COMMANDS.SHOW_LOG, () => logChannel.show(true)),
+		timer.onDidChangeState((state) => updateStatusBar(statusBarItem, state)),
+	);
+
+	context.subscriptions.push(
+		onConfigChange(() => {
+			logInfo('Configuration changed; new values apply to the next phase', {
+				config: JSON.stringify(getConfig()),
+			});
+			updateStatusBar(statusBarItem, timer.getState());
+		}),
+	);
+
+	// Window focus is only a nudge to re-render; cross-window state is picked up by the timer's
+	// own poll of the shared state file, so a background window stays correct too.
+	context.subscriptions.push(
+		vscode.window.onDidChangeWindowState((windowState) => {
+			if (windowState.focused) {
+				logDebug('Window focused', { phase: timer.getState().phase });
+				updateStatusBar(statusBarItem, timer.getState());
+			}
+		}),
+	);
+
+	updateStatusBar(statusBarItem, timer.getState());
+
 	const tokenExists = await hasSlackToken();
+	logInfo('Slack token present', { present: tokenExists });
 	if (!tokenExists) {
 		void promptForSlackToken();
 	}
 
-	// 5. Load persisted TimerState. An unfinished session is frozen *before* the timer
-	// is constructed, otherwise its interval would tick (and possibly fire a phase-complete
-	// prompt on an already-expired endTimestamp) while the resume prompt is still open.
-	const loadedState = loadState();
-	// ManualFocus is open-ended: nothing to resume, it simply stays active.
-	const hasUnfinishedSession =
-		loadedState !== undefined &&
-		loadedState.phase !== TimerPhase.Idle &&
-		loadedState.phase !== TimerPhase.ManualFocus;
-	timer = new PomodoroTimer(
-		vscode.env.sessionId,
-		hasUnfinishedSession ? freeze(loadedState) : loadedState,
-	);
-
-	// 6. Resume prompt for an unfinished session
-	if (hasUnfinishedSession) {
+	// Asked after the timer exists so the state file already reflects this window.
+	if (loadedState && needsResumePrompt(loadedState)) {
 		void handleUnfinishedSession(loadedState);
 	}
 
-	// 7. Register commands
-	context.subscriptions.push(
-		vscode.commands.registerCommand(COMMANDS.SHOW_MENU, () => showQuickPick(timer.getState())),
-		vscode.commands.registerCommand(COMMANDS.START, () => timer.start()),
-		vscode.commands.registerCommand(COMMANDS.PAUSE, () => timer.pause()),
-		vscode.commands.registerCommand(COMMANDS.STOP, () => timer.stop()),
-		vscode.commands.registerCommand(COMMANDS.SKIP, () => timer.skip()),
-		vscode.commands.registerCommand(COMMANDS.MANUAL_FOCUS_ON, () => timer.manualFocusOn()),
-		vscode.commands.registerCommand(COMMANDS.MANUAL_FOCUS_OFF, () => timer.manualFocusOff()),
-		vscode.commands.registerCommand(COMMANDS.RESET_SESSION, () => timer.resetSession()),
-		vscode.commands.registerCommand(COMMANDS.SET_SLACK_TOKEN, () => promptForSlackToken(true)),
-		timer.onDidChangeState((state) => updateStatusBar(statusBarItem, state)),
-	);
-
-	// 8. React to configuration changes
-	context.subscriptions.push(
-		onConfigChange(() => {
-			outputChannel.appendLine(
-				'Slodoro configuration changed; new values apply to the next phase.',
-			);
-		}),
-	);
-
-	// 9. Sync between windows on focus
-	context.subscriptions.push(
-		vscode.window.onDidChangeWindowState((windowState) => {
-			if (!windowState.focused) {
-				return;
-			}
-			const freshState = loadState();
-			if (freshState) {
-				timer.syncFromExternal(freshState);
-			}
-		}),
-	);
-
-	// 10. Initial status bar render
-	updateStatusBar(statusBarItem, timer.getState());
-
-	outputChannel.appendLine('Slodoro is now active.');
-}
-
-function remainingSecondsOf(state: TimerState): number {
-	if (state.phase === TimerPhase.Paused) {
-		return Math.max(0, state.frozenRemaining ?? 0);
-	}
-	if (state.endTimestamp === null) {
-		return 0;
-	}
-	return Math.max(0, Math.round((state.endTimestamp - Date.now()) / 1000));
+	logInfo('Slodoro is now active');
 }
 
 /**
- * Converts a running phase into an equivalent `Paused` state so no interval runs
- * until the user decides whether to resume.
+ * A running phase whose owner window is gone survived a VS Code restart. It is frozen into
+ * `Paused` before the timer starts ticking, otherwise the countdown would run (and possibly fire
+ * a phase transition) while the resume prompt is still on screen.
  */
-function freeze(state: TimerState): TimerState {
-	if (state.phase === TimerPhase.Paused) {
+function prepareInitialState(state: TimerState | undefined): TimerState | undefined {
+	if (!state) {
+		return undefined;
+	}
+	if (!needsResumePrompt(state)) {
+		logDebug('Adopting the stored state as-is', {
+			phase: state.phase,
+			owner: state.ownerId ?? 'none',
+		});
 		return state;
 	}
+
+	logInfo('Freezing an unfinished session until the user decides', { phase: state.phase });
 	return {
 		...state,
 		phase: TimerPhase.Paused,
 		phaseBeforePause: state.phase,
 		endTimestamp: null,
-		frozenRemaining: remainingSecondsOf(state),
+		frozenRemaining: remainingSeconds(state),
 	};
 }
 
-function idleAfterDiscard(state: TimerState): TimerState {
-	return {
-		phase: TimerPhase.Idle,
-		endTimestamp: null,
-		frozenRemaining: null,
-		completedFocusSessions: 0,
-		totalCompletedFocusSessions: state.totalCompletedFocusSessions ?? 0,
-		phaseBeforePause: null,
-	};
+/**
+ * True when a running phase was left behind by a window that is no longer alive. If another
+ * window is still ticking it (fresh heartbeat), this window silently joins as a follower instead
+ * of asking — switching workspaces must not interrupt a running session.
+ */
+function needsResumePrompt(state: TimerState): boolean {
+	if (!RUNNING_PHASES.includes(state.phase)) {
+		return false;
+	}
+	const ownerAlive = state.ownerId !== null && Date.now() - state.ownerHeartbeat <= OWNER_STALE_MS;
+	return !ownerAlive;
 }
 
 async function handleUnfinishedSession(state: TimerState): Promise<void> {
-	const remainingSeconds = remainingSecondsOf(state);
+	const remaining = remainingSeconds(state);
+	const label = describePhase(state, state.phase);
 
-	// The phase already expired while VS Code was closed — there is nothing left to
-	// resume, so drop straight to Idle instead of resuming a 00:00 timer that would
-	// immediately fire a phase-complete prompt.
-	if (remainingSeconds === 0) {
-		await discardSession(state);
-		outputChannel.appendLine('Discarded an expired Slodoro session from the previous run.');
+	// The phase already expired while VS Code was closed — there is nothing left to resume.
+	if (remaining === 0) {
+		logInfo('Discarding an expired session from the previous run', { phase: state.phase });
+		discardSession(state);
 		return;
 	}
 
-	const minutes = Math.floor(remainingSeconds / 60);
-	const seconds = remainingSeconds % 60;
-	const formatted = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-
-	if (await promptResumeSession(formatted)) {
+	if (await promptResumeSession(label.toLowerCase(), formatDuration(remaining))) {
+		logInfo('User resumed the previous session', { phase: state.phase, remaining });
 		timer.start();
 		return;
 	}
 
-	await discardSession(state);
+	logInfo('User discarded the previous session', { phase: state.phase });
+	discardSession(state);
 }
 
-async function discardSession(state: TimerState): Promise<void> {
-	await clearState();
-	timer.syncFromExternal(idleAfterDiscard(state));
+/** Returns to idle, keeping the counters so the long-break cycle is not silently lost. */
+function discardSession(state: TimerState): void {
+	clearState();
+	timer.adopt(
+		{
+			...idleState(),
+			completedFocusSessions: state.completedFocusSessions,
+			totalCompletedFocusSessions: state.totalCompletedFocusSessions,
+			revision: state.revision + 1,
+		},
+		'session discarded',
+	);
 	void deactivateFocus();
 }
 
@@ -168,6 +205,7 @@ async function promptForSlackToken(forcePrompt: boolean = false): Promise<void> 
 		);
 
 		if (selection !== 'Add Token') {
+			logInfo('Slack token prompt skipped by the user');
 			return;
 		}
 	}
@@ -186,9 +224,7 @@ async function promptForSlackToken(forcePrompt: boolean = false): Promise<void> 
 
 	if (token) {
 		await setToken(token.trim());
-		if (outputChannel) {
-			outputChannel.appendLine('Slack token saved.');
-		}
+		logInfo('Slack token saved');
 		vscode.window.showInformationMessage('Slodoro: Slack token configured successfully.');
 	}
 }
@@ -197,9 +233,10 @@ export function deactivate() {
 	if (!timer) {
 		return;
 	}
-
-	if (RUNNING_PHASES.includes(timer.getState().phase)) {
-		// Слак-статус и DND намеренно не снимаются — сессия только ставится на паузу.
-		timer.pauseOnShutdown();
-	}
+	const state = timer.getState();
+	logInfo('Deactivating Slodoro', { phase: phaseLabel(state.phase) });
+	// Ownership is released rather than the session paused: another workspace window may still be
+	// running this phase, and if none is, the next startup offers to resume it.
+	timer.releaseOwnership();
+	timer.dispose();
 }

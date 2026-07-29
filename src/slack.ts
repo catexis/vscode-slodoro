@@ -1,13 +1,12 @@
 import * as vscode from 'vscode';
 import { SECRET_STORAGE_SLACK_TOKEN_KEY } from './types';
+import { logDebug, logError as logToChannel } from './log';
 
 let secretStorage: vscode.SecretStorage;
-let outputChannel: vscode.OutputChannel;
 let hasShownErrorWarning = false;
 
-export function initSlack(context: vscode.ExtensionContext, channel: vscode.OutputChannel): void {
+export function initSlack(context: vscode.ExtensionContext): void {
 	secretStorage = context.secrets;
-	outputChannel = channel;
 }
 
 export async function getToken(): Promise<string | undefined> {
@@ -30,9 +29,7 @@ export async function setToken(token: string): Promise<void> {
 }
 
 function logError(message: string, error: unknown): void {
-	if (outputChannel) {
-		outputChannel.appendLine(`[Error] ${message}: ${error}`);
-	}
+	logToChannel(message, error);
 	if (!hasShownErrorWarning) {
 		vscode.window.showWarningMessage(
 			`Slodoro Slack API Error: ${message}. Check output channel for details.`,
@@ -72,6 +69,7 @@ export async function setSlackStatus(
 		if (!data.ok) {
 			throw new Error(data.error || 'Unknown Slack API error');
 		}
+		logDebug(`Slack: ${action} succeeded`, { text, emoji, expiration });
 	} catch (error) {
 		logError(`Failed to ${action}`, error);
 	}
@@ -103,6 +101,7 @@ export async function setSlackDnd(token: string, numMinutes: number): Promise<vo
 		if (!data.ok) {
 			throw new Error(data.error || 'Unknown Slack API error');
 		}
+		logDebug('Slack: DND enabled', { numMinutes });
 	} catch (error) {
 		logError('Failed to set Slack DND', error);
 	}
@@ -126,6 +125,7 @@ export async function endSlackDnd(token: string): Promise<void> {
 		if (!data.ok) {
 			throw new Error(data.error || 'Unknown Slack API error');
 		}
+		logDebug('Slack: DND ended');
 	} catch (error) {
 		logError('Failed to end Slack DND', error);
 	}

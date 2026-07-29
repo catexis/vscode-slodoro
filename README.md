@@ -5,7 +5,13 @@ Slodoro is a VS Code extension implementing a Pomodoro-style focus timer that sy
 ## Features
 
 - Pomodoro-style focus/break timer controlled from VS Code (start, pause, stop, skip)
+- The status bar shows the phase, the remaining time and the position in the cycle (e.g. `12:34 3/4`)
+- One shared session across all open windows: switching workspaces never interrupts a running phase
+- `Stop` ends the current interval only — the completed focus sessions of the cycle are kept
+  (use "Slodoro: Reset Cycle Counter" to start the cycle over)
 - Manual open-ended focus sessions (no fixed duration)
+- Everything the extension does is logged to the `Slodoro` output channel ("Slodoro: Show Log");
+  raise its level to Debug/Trace from the output view to see state transitions and Slack calls
 - Automatically sets a Slack status text/emoji and enables DND while focused
 - Automatically clears Slack status and DND when focus ends
 - Slack API failures are non-fatal — a Slack outage never interrupts the timer

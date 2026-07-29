@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { TimerPhase, TimerState } from './types';
+import { RUNNING_PHASES, TimerPhase, TimerState } from './types';
 import { getConfig } from './config';
 import { saveState } from './state';
 import { activateFocus, deactivateFocus } from './slackIntegration';
@@ -15,22 +15,43 @@ function idleState(): TimerState {
 		completedFocusSessions: 0,
 		totalCompletedFocusSessions: 0,
 		phaseBeforePause: null,
+		ownerId: undefined,
 	};
 }
-
-const RUNNING_PHASES = [TimerPhase.Focus, TimerPhase.ShortBreak, TimerPhase.LongBreak];
 
 export class PomodoroTimer {
 	private state: TimerState;
 	private intervalHandle: ReturnType<typeof setInterval> | undefined;
+	/**
+	 * Set while a phase-transition prompt is open. The phase intentionally stays `Focus`/
+	 * `*Break` then (so the Slack status keeps applying, per spec), which would otherwise let
+	 * `skip()` re-enter `onPhaseComplete` and double-count the session.
+	 */
+	private awaitingDecision = false;
+	/**
+	 * Bumped whenever the session is cancelled from outside. A prompt that resolves after its
+	 * epoch changed is stale — `stop()` must win over a late "Yes" that would start a break
+	 * for a session the user already ended.
+	 */
+	private decisionEpoch = 0;
 	private readonly stateChangeEmitter = new vscode.EventEmitter<TimerState>();
 	readonly onDidChangeState = this.stateChangeEmitter.event;
 
-	constructor(initialState?: TimerState) {
+	constructor(
+		private readonly windowId: string,
+		initialState?: TimerState,
+	) {
 		this.state = initialState ?? idleState();
 		if (this.state.endTimestamp !== null) {
 			this.ensureInterval();
 		}
+	}
+
+	/** True when this window owns the running phase and may advance it / call Slack. */
+	private isOwner(): boolean {
+		// Legacy state (or state written before ownership existed) has no owner — claim it
+		// rather than leaving the phase stuck with nobody to complete it.
+		return this.state.ownerId === undefined || this.state.ownerId === this.windowId;
 	}
 
 	getState(): TimerState {
@@ -43,6 +64,9 @@ export class PomodoroTimer {
 	}
 
 	start(): void {
+		if (this.awaitingDecision) {
+			return;
+		}
 		const config = getConfig();
 
 		if (this.state.phase === TimerPhase.Idle || this.state.phase === TimerPhase.ManualFocus) {
@@ -61,6 +85,7 @@ export class PomodoroTimer {
 				endTimestamp: Date.now() + remainingSeconds * 1000,
 				frozenRemaining: null,
 				phaseBeforePause: null,
+				ownerId: this.windowId,
 			});
 			this.ensureInterval();
 
@@ -71,7 +96,7 @@ export class PomodoroTimer {
 	}
 
 	pause(): void {
-		if (!RUNNING_PHASES.includes(this.state.phase)) {
+		if (this.awaitingDecision || !RUNNING_PHASES.includes(this.state.phase)) {
 			return;
 		}
 
@@ -88,11 +113,22 @@ export class PomodoroTimer {
 		});
 	}
 
+	/**
+	 * Pause triggered by VS Code shutting down, not by the user. A follower window closing
+	 * must not pause a session that another window is still running.
+	 */
+	pauseOnShutdown(): void {
+		if (this.isOwner()) {
+			this.pause();
+		}
+	}
+
 	stop(): void {
 		if (this.state.phase === TimerPhase.Idle) {
 			return;
 		}
 
+		this.decisionEpoch++;
 		this.stopInterval();
 		this.setState({
 			...idleState(),
@@ -102,7 +138,7 @@ export class PomodoroTimer {
 	}
 
 	skip(): void {
-		if (!RUNNING_PHASES.includes(this.state.phase)) {
+		if (this.awaitingDecision || !RUNNING_PHASES.includes(this.state.phase)) {
 			return;
 		}
 		void this.onPhaseComplete();
@@ -118,6 +154,7 @@ export class PomodoroTimer {
 			endTimestamp: null,
 			frozenRemaining: null,
 			phaseBeforePause: null,
+			ownerId: this.windowId,
 		});
 		void activateFocus(null);
 	}
@@ -137,6 +174,11 @@ export class PomodoroTimer {
 
 	/** Reconciles local state with a state loaded from `globalState` (e.g. on window focus). */
 	syncFromExternal(state: TimerState): void {
+		if (this.awaitingDecision) {
+			// This window is mid-transition and holds the authoritative state; adopting the
+			// stored (pre-transition) state here would resurrect the phase we just ended.
+			return;
+		}
 		this.state = state;
 		if (state.endTimestamp !== null) {
 			this.ensureInterval();
@@ -152,6 +194,7 @@ export class PomodoroTimer {
 			endTimestamp: Date.now() + durationSeconds * 1000,
 			frozenRemaining: null,
 			phaseBeforePause: null,
+			ownerId: this.windowId,
 		});
 		this.ensureInterval();
 	}
@@ -183,6 +226,13 @@ export class PomodoroTimer {
 
 		const remaining = this.state.endTimestamp - Date.now();
 		if (remaining <= 0) {
+			if (!this.isOwner()) {
+				// A follower window stops counting and waits for the owner's decision, which
+				// arrives via `syncFromExternal` on the next window focus.
+				this.stopInterval();
+				this.stateChangeEmitter.fire(this.state);
+				return;
+			}
 			void this.onPhaseComplete();
 			return;
 		}
@@ -194,13 +244,19 @@ export class PomodoroTimer {
 		this.stopInterval();
 		const phase = this.state.phase;
 
-		if (phase === TimerPhase.Focus) {
-			await this.onFocusComplete();
+		if (!RUNNING_PHASES.includes(phase)) {
 			return;
 		}
 
-		if (phase === TimerPhase.ShortBreak || phase === TimerPhase.LongBreak) {
-			await this.onBreakComplete();
+		this.awaitingDecision = true;
+		try {
+			if (phase === TimerPhase.Focus) {
+				await this.onFocusComplete();
+			} else {
+				await this.onBreakComplete();
+			}
+		} finally {
+			this.awaitingDecision = false;
 		}
 	}
 
@@ -213,7 +269,12 @@ export class PomodoroTimer {
 
 		this.setState({ completedFocusSessions, totalCompletedFocusSessions });
 
+		const epoch = this.decisionEpoch;
 		const shouldStartBreak = await promptBreakStart(isLongBreak ? 'long' : 'short');
+
+		if (epoch !== this.decisionEpoch) {
+			return; // Session was stopped while the prompt was open; `stop()` already cleaned up.
+		}
 
 		void deactivateFocus();
 
@@ -231,7 +292,12 @@ export class PomodoroTimer {
 	}
 
 	private async onBreakComplete(): Promise<void> {
+		const epoch = this.decisionEpoch;
 		const shouldStartFocus = await promptFocusStart();
+
+		if (epoch !== this.decisionEpoch) {
+			return; // Session was stopped while the prompt was open.
+		}
 
 		if (!shouldStartFocus) {
 			this.setState({ phase: TimerPhase.Idle, endTimestamp: null });

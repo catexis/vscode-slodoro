@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { COMMANDS, TimerPhase, TimerState } from './types';
+import { COMMANDS, RUNNING_PHASES, TimerPhase, TimerState } from './types';
 import { initState, loadState, clearState } from './state';
 import { initSlack, hasSlackToken, setToken } from './slack';
 import { deactivateFocus } from './slackIntegration';
@@ -30,13 +30,23 @@ export async function activate(context: vscode.ExtensionContext) {
 		void promptForSlackToken();
 	}
 
-	// 5. Load persisted TimerState
+	// 5. Load persisted TimerState. An unfinished session is frozen *before* the timer
+	// is constructed, otherwise its interval would tick (and possibly fire a phase-complete
+	// prompt on an already-expired endTimestamp) while the resume prompt is still open.
 	const loadedState = loadState();
-	timer = new PomodoroTimer(loadedState);
+	// ManualFocus is open-ended: nothing to resume, it simply stays active.
+	const hasUnfinishedSession =
+		loadedState !== undefined &&
+		loadedState.phase !== TimerPhase.Idle &&
+		loadedState.phase !== TimerPhase.ManualFocus;
+	timer = new PomodoroTimer(
+		vscode.env.sessionId,
+		hasUnfinishedSession ? freeze(loadedState) : loadedState,
+	);
 
 	// 6. Resume prompt for an unfinished session
-	if (loadedState && loadedState.phase !== TimerPhase.Idle) {
-		await handleUnfinishedSession(loadedState);
+	if (hasUnfinishedSession) {
+		void handleUnfinishedSession(loadedState);
 	}
 
 	// 7. Register commands
@@ -56,7 +66,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	// 8. React to configuration changes
 	context.subscriptions.push(
 		onConfigChange(() => {
-			outputChannel.appendLine('Slodoro configuration changed; new values apply to the next phase.');
+			outputChannel.appendLine(
+				'Slodoro configuration changed; new values apply to the next phase.',
+			);
 		}),
 	);
 
@@ -79,37 +91,71 @@ export async function activate(context: vscode.ExtensionContext) {
 	outputChannel.appendLine('Slodoro is now active.');
 }
 
-async function handleUnfinishedSession(state: TimerState): Promise<void> {
-	const remainingSeconds =
-		state.phase === TimerPhase.Paused
-			? (state.frozenRemaining ?? 0)
-			: state.endTimestamp !== null
-				? Math.max(0, Math.round((state.endTimestamp - Date.now()) / 1000))
-				: 0;
-
-	const minutes = Math.floor(remainingSeconds / 60);
-	const seconds = remainingSeconds % 60;
-	const formatted = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-
-	const shouldResume = await promptResumeSession(formatted);
-
-	if (shouldResume) {
-		if (state.phase !== TimerPhase.Paused) {
-			timer.pause();
-		}
-		timer.start();
-		return;
+function remainingSecondsOf(state: TimerState): number {
+	if (state.phase === TimerPhase.Paused) {
+		return Math.max(0, state.frozenRemaining ?? 0);
 	}
+	if (state.endTimestamp === null) {
+		return 0;
+	}
+	return Math.max(0, Math.round((state.endTimestamp - Date.now()) / 1000));
+}
 
-	await clearState();
-	timer.syncFromExternal({
+/**
+ * Converts a running phase into an equivalent `Paused` state so no interval runs
+ * until the user decides whether to resume.
+ */
+function freeze(state: TimerState): TimerState {
+	if (state.phase === TimerPhase.Paused) {
+		return state;
+	}
+	return {
+		...state,
+		phase: TimerPhase.Paused,
+		phaseBeforePause: state.phase,
+		endTimestamp: null,
+		frozenRemaining: remainingSecondsOf(state),
+	};
+}
+
+function idleAfterDiscard(state: TimerState): TimerState {
+	return {
 		phase: TimerPhase.Idle,
 		endTimestamp: null,
 		frozenRemaining: null,
 		completedFocusSessions: 0,
 		totalCompletedFocusSessions: state.totalCompletedFocusSessions ?? 0,
 		phaseBeforePause: null,
-	});
+	};
+}
+
+async function handleUnfinishedSession(state: TimerState): Promise<void> {
+	const remainingSeconds = remainingSecondsOf(state);
+
+	// The phase already expired while VS Code was closed — there is nothing left to
+	// resume, so drop straight to Idle instead of resuming a 00:00 timer that would
+	// immediately fire a phase-complete prompt.
+	if (remainingSeconds === 0) {
+		await discardSession(state);
+		outputChannel.appendLine('Discarded an expired Slodoro session from the previous run.');
+		return;
+	}
+
+	const minutes = Math.floor(remainingSeconds / 60);
+	const seconds = remainingSeconds % 60;
+	const formatted = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+
+	if (await promptResumeSession(formatted)) {
+		timer.start();
+		return;
+	}
+
+	await discardSession(state);
+}
+
+async function discardSession(state: TimerState): Promise<void> {
+	await clearState();
+	timer.syncFromExternal(idleAfterDiscard(state));
 	void deactivateFocus();
 }
 
@@ -130,10 +176,16 @@ async function promptForSlackToken(forcePrompt: boolean = false): Promise<void> 
 		prompt: 'Enter your Slack User Token (starts with xoxp-)',
 		password: true,
 		ignoreFocusOut: true,
+		// Pasted tokens routinely carry surrounding whitespace, which Slack rejects with
+		// `invalid_auth` — trim before validating so the hint is only shown for real typos.
+		validateInput: (value) =>
+			value.trim().startsWith('xoxp-')
+				? undefined
+				: 'A Slack user token starts with "xoxp-" (bot tokens "xoxb-" cannot set a user status).',
 	});
 
 	if (token) {
-		await setToken(token);
+		await setToken(token.trim());
 		if (outputChannel) {
 			outputChannel.appendLine('Slack token saved.');
 		}
@@ -146,9 +198,8 @@ export function deactivate() {
 		return;
 	}
 
-	const phase = timer.getState().phase;
-	if (phase === TimerPhase.Focus || phase === TimerPhase.ShortBreak || phase === TimerPhase.LongBreak) {
+	if (RUNNING_PHASES.includes(timer.getState().phase)) {
 		// Слак-статус и DND намеренно не снимаются — сессия только ставится на паузу.
-		timer.pause();
+		timer.pauseOnShutdown();
 	}
 }

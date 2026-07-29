@@ -46,6 +46,7 @@ export async function setSlackStatus(
 	text: string,
 	emoji: string,
 	expiration: number,
+	action: string = 'set Slack status',
 ): Promise<void> {
 	try {
 		const response = await fetch('https://slack.com/api/users.profile.set', {
@@ -72,12 +73,12 @@ export async function setSlackStatus(
 			throw new Error(data.error || 'Unknown Slack API error');
 		}
 	} catch (error) {
-		logError('Failed to set Slack status', error);
+		logError(`Failed to ${action}`, error);
 	}
 }
 
 export async function clearSlackStatus(token: string): Promise<void> {
-	await setSlackStatus(token, '', '', 0);
+	await setSlackStatus(token, '', '', 0, 'clear Slack status');
 }
 
 export async function setSlackDnd(token: string, numMinutes: number): Promise<void> {

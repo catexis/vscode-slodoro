@@ -14,7 +14,20 @@ export interface TimerState {
 	completedFocusSessions: number;
 	totalCompletedFocusSessions?: number;
 	phaseBeforePause: TimerPhase | null;
+	/**
+	 * Identifies the window that started the current phase. Only that window advances the
+	 * phase and talks to Slack; every other window renders the countdown read-only, so a
+	 * user with N windows open sees one "Start break?" prompt instead of N.
+	 */
+	ownerId?: string;
 }
+
+/** Phases with a running countdown (an active `endTimestamp` and interval). */
+export const RUNNING_PHASES: readonly TimerPhase[] = [
+	TimerPhase.Focus,
+	TimerPhase.ShortBreak,
+	TimerPhase.LongBreak,
+];
 
 export interface SlodoroConfig {
 	focusDuration: number;

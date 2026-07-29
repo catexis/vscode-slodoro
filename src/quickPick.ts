@@ -1,11 +1,9 @@
 import * as vscode from 'vscode';
-import { TimerPhase, TimerState, COMMANDS } from './types';
+import { RUNNING_PHASES, TimerPhase, TimerState, COMMANDS } from './types';
 
 interface QuickPickAction extends vscode.QuickPickItem {
 	command: string;
 }
-
-const RUNNING_PHASES = [TimerPhase.Focus, TimerPhase.ShortBreak, TimerPhase.LongBreak];
 
 function buildItems(state: TimerState): QuickPickAction[] {
 	const items: QuickPickAction[] = [];

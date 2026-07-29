@@ -19,24 +19,32 @@
 			"title": "Slodoro",
 			"properties": {
 				"slodoro.focusDuration": {
-					"type": "number",
+					"type": "integer",
 					"default": 25,
-					"description": "Focus duration in minutes"
+					"minimum": 10,
+					"maximum": 50,
+					"description": "Focus duration in minutes (10-50)"
 				},
 				"slodoro.shortBreakDuration": {
-					"type": "number",
+					"type": "integer",
 					"default": 5,
-					"description": "Short break duration in minutes"
+					"minimum": 3,
+					"maximum": 15,
+					"description": "Short break duration in minutes (3-15)"
 				},
 				"slodoro.longBreakDuration": {
-					"type": "number",
+					"type": "integer",
 					"default": 15,
-					"description": "Long break duration in minutes"
+					"minimum": 10,
+					"maximum": 30,
+					"description": "Long break duration in minutes (10-30)"
 				},
 				"slodoro.sessionsBeforeLongBreak": {
-					"type": "number",
+					"type": "integer",
 					"default": 4,
-					"description": "Number of focus sessions before a long break"
+					"minimum": 1,
+					"maximum": 10,
+					"description": "Number of focus sessions before a long break (1-10)"
 				},
 				"slodoro.longBreakEnabled": {
 					"type": "boolean",

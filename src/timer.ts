@@ -3,6 +3,7 @@ import { TimerPhase, TimerState } from './types';
 import { getConfig } from './config';
 import { saveState } from './state';
 import { activateFocus, deactivateFocus } from './slackIntegration';
+import { promptBreakStart, promptFocusStart } from './notifications';
 
 const TICK_MS = 1000;
 
@@ -201,15 +202,11 @@ export class PomodoroTimer {
 
 		this.setState({ completedFocusSessions, totalCompletedFocusSessions });
 
-		const selection = await vscode.window.showInformationMessage(
-			`Slodoro: Focus complete. Start ${isLongBreak ? 'long' : 'short'} break?`,
-			'Yes',
-			'No',
-		);
+		const shouldStartBreak = await promptBreakStart(isLongBreak ? 'long' : 'short');
 
 		void deactivateFocus();
 
-		if (selection !== 'Yes') {
+		if (!shouldStartBreak) {
 			this.setState({ phase: TimerPhase.Idle, endTimestamp: null });
 			return;
 		}
@@ -223,13 +220,9 @@ export class PomodoroTimer {
 	}
 
 	private async onBreakComplete(): Promise<void> {
-		const selection = await vscode.window.showInformationMessage(
-			'Slodoro: Break over. Start next focus?',
-			'Yes',
-			'No',
-		);
+		const shouldStartFocus = await promptFocusStart();
 
-		if (selection !== 'Yes') {
+		if (!shouldStartFocus) {
 			this.setState({ phase: TimerPhase.Idle, endTimestamp: null });
 			return;
 		}

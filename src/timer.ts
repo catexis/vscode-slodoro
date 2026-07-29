@@ -135,6 +135,17 @@ export class PomodoroTimer {
 		this.setState({ completedFocusSessions: 0 });
 	}
 
+	/** Reconciles local state with a state loaded from `globalState` (e.g. on window focus). */
+	syncFromExternal(state: TimerState): void {
+		this.state = state;
+		if (state.endTimestamp !== null) {
+			this.ensureInterval();
+		} else {
+			this.stopInterval();
+		}
+		this.stateChangeEmitter.fire(this.state);
+	}
+
 	private beginPhase(phase: TimerPhase, durationSeconds: number): void {
 		this.setState({
 			phase,

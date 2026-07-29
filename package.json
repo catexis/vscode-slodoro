@@ -3,6 +3,7 @@
 	"displayName": "slodoro-code",
 	"description": "Slack Pomodoro Timer",
 	"version": "0.0.1",
+	"publisher": "andrey",
 	"engines": {
 		"vscode": "^1.110.0"
 	},

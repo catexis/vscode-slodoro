@@ -12,7 +12,7 @@ import { loadStateIfChanged, saveState } from './state';
 import { activateFocus, deactivateFocus } from './slackIntegration';
 import { promptNextPhase } from './notifications';
 import { logDebug, logInfo, logTrace, logWarn } from './log';
-import { describePhase, remainingSeconds } from './cycle';
+import { describePhase, nextDuePhase, remainingSeconds } from './cycle';
 import { recordCompletedPhase } from './history';
 
 const TICK_MS = 1000;
@@ -117,11 +117,16 @@ export class PomodoroTimer {
 				return;
 			}
 			case TimerPhase.Idle:
-			case TimerPhase.ManualFocus:
+			case TimerPhase.ManualFocus: {
 				// Starting a Pomodoro from manual mode intentionally replaces the open-ended focus.
-				logInfo('Starting focus', { from: this.state.phase, minutes: config.focusDuration });
-				this.beginPhase(TimerPhase.Focus, config.focusDuration * 60);
+				// A long break that was declined is still due, so it — not a focus session past the
+				// end of the cycle — is what Start begins.
+				const next = nextDuePhase(this.state);
+				const seconds = configuredSeconds(next, config);
+				logInfo('Starting phase', { from: this.state.phase, phase: next, seconds });
+				this.beginPhase(next, seconds);
 				return;
+			}
 			default:
 				logDebug('Start ignored: a phase is already running', { phase: this.state.phase });
 		}
@@ -195,6 +200,8 @@ export class PomodoroTimer {
 			logInfo('Declining the pending phase', { pending: this.state.pendingNext });
 			this.decisionEpoch++;
 			this.commit({ phase: TimerPhase.Idle, pendingNext: null, ownerId: null });
+			// Clears the focus status a postponed offer ("Later") may have kept alive.
+			void deactivateFocus();
 			return;
 		}
 		if (!RUNNING_PHASES.includes(this.state.phase)) {
@@ -427,14 +434,23 @@ export class PomodoroTimer {
 		});
 		this.commit(patch);
 
-		if (phase === TimerPhase.Focus) {
+		// A focus phase that ran to its end does **not** clear Slack: the status and the DND it set
+		// carry an expiry equal to that end, so they lapse on their own. Clearing here used to race
+		// the re-arm that "Later" issues (and could leave DND on with no status). Only an explicit
+		// move away from focus clears: starting a break (`beginPhase`), Stop, Skip, manual focus off.
+		// A focus phase cut short by Skip is such a move — its status/DND still run into the future.
+		if (phase === TimerPhase.Focus && reason === 'skipped') {
 			void deactivateFocus();
 		}
 
-		void this.offerNextPhase(finishedLabel, next);
+		void this.offerNextPhase(finishedLabel, phase, next);
 	}
 
-	private async offerNextPhase(finishedLabel: string, next: TimerPhase): Promise<void> {
+	private async offerNextPhase(
+		finishedLabel: string,
+		finished: TimerPhase,
+		next: TimerPhase,
+	): Promise<void> {
 		const epoch = this.decisionEpoch;
 		const accepted = await promptNextPhase(finishedLabel, describePhase(this.state, next));
 
@@ -457,8 +473,18 @@ export class PomodoroTimer {
 			this.startPending();
 			return;
 		}
-		logInfo('Next phase declined', { phase: phaseLabel(next) });
-		this.commit({ phase: TimerPhase.Idle, pendingNext: null, ownerId: null });
+		// "Later" defers the offer, it does not decline it: the phase stays `Awaiting` so the break
+		// that was just postponed is still what Start begins. Dropping to `Idle` here used to lose it
+		// — Start then offered the *next focus session* and the break could not be taken at all.
+		// "Skip it" (`skip()`) is the way to actually decline.
+		logInfo('Next phase postponed; it stays on offer', { phase: phaseLabel(next) });
+		// The user carries on working, so Slack keeps saying so. Nothing cleared the focus status
+		// here — but it expired with the phase that just ended, so it is re-set open-ended. Only an
+		// explicit "Later" does this: an ignored prompt never resolves, and re-activating for one
+		// would strand the status until the user noticed.
+		if (finished === TimerPhase.Focus) {
+			void activateFocus(null);
+		}
 	}
 
 	/** Logs a one-line summary of the state this window starts with. */

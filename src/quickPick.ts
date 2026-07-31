@@ -1,6 +1,12 @@
 import * as vscode from 'vscode';
 import { RUNNING_PHASES, TimerPhase, TimerState, COMMANDS } from './types';
-import { describePhase, formatDuration, remainingSeconds } from './cycle';
+import {
+	cycleProgress,
+	describePhase,
+	formatDuration,
+	nextDuePhase,
+	remainingSeconds,
+} from './cycle';
 import { getConfig } from './config';
 import { logDebug } from './log';
 import { describeSummary, summarizeToday, summarizeWeek } from './stats';
@@ -29,7 +35,7 @@ function buildItems(state: TimerState): QuickPickAction[] {
 	if (state.phase === TimerPhase.Idle) {
 		items.push({
 			label: '$(play) Start',
-			description: `Begin ${describePhase(state, TimerPhase.Focus).toLowerCase()}`,
+			description: `Begin ${describePhase(state, nextDuePhase(state)).toLowerCase()}`,
 			command: COMMANDS.START,
 		});
 	}
@@ -80,9 +86,10 @@ function buildItems(state: TimerState): QuickPickAction[] {
 	}
 
 	if (state.completedFocusSessions > 0) {
+		const progress = cycleProgress(state);
 		items.push({
 			label: '$(refresh) Reset Cycle Counter',
-			description: `Currently ${state.completedFocusSessions}/${config.sessionsBeforeLongBreak} focus sessions done`,
+			description: `Currently ${progress.done}/${progress.total} focus sessions done`,
 			command: COMMANDS.RESET_SESSION,
 		});
 	}

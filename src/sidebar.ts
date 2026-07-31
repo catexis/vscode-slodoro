@@ -1,6 +1,13 @@
 import * as vscode from 'vscode';
 import { COMMANDS, RUNNING_PHASES, TimerPhase, TimerState, VIEW_ID, phaseLabel } from './types';
-import { cyclePosition, describePhase, formatDuration, remainingSeconds } from './cycle';
+import {
+	cyclePosition,
+	cycleProgress,
+	describePhase,
+	formatDuration,
+	nextDuePhase,
+	remainingSeconds,
+} from './cycle';
 import { getConfig } from './config';
 import { StatsSummary, formatWorked, summarizeToday, summarizeWeek } from './stats';
 
@@ -112,8 +119,7 @@ function timerItem(state: TimerState): SlodoroItem {
 
 /** `●●○○ — 2/4 focus sessions` — where the current phase sits in the long-break cycle. */
 function cycleItem(state: TimerState): SlodoroItem {
-	const total = getConfig().sessionsBeforeLongBreak;
-	const done = Math.min(state.completedFocusSessions, total);
+	const { done, total } = cycleProgress(state);
 	const position = cyclePosition(state);
 	const dots = '●'.repeat(done) + '○'.repeat(Math.max(0, total - done));
 
@@ -129,7 +135,6 @@ function cycleItem(state: TimerState): SlodoroItem {
 
 function controlItems(state: TimerState): SlodoroItem[] {
 	const items: SlodoroItem[] = [];
-	const config = getConfig();
 
 	if (state.phase === TimerPhase.Awaiting && state.pendingNext) {
 		items.push(
@@ -152,7 +157,7 @@ function controlItems(state: TimerState): SlodoroItem[] {
 		items.push(
 			new SlodoroItem('Start', {
 				id: 'control:start',
-				description: describePhase(state, TimerPhase.Focus).toLowerCase(),
+				description: describePhase(state, nextDuePhase(state)).toLowerCase(),
 				icon: 'play',
 				command: COMMANDS.START,
 			}),
@@ -217,10 +222,11 @@ function controlItems(state: TimerState): SlodoroItem[] {
 	}
 
 	if (state.completedFocusSessions > 0) {
+		const progress = cycleProgress(state);
 		items.push(
 			new SlodoroItem('Reset Cycle Counter', {
 				id: 'control:resetSession',
-				description: `${state.completedFocusSessions}/${config.sessionsBeforeLongBreak} done`,
+				description: `${progress.done}/${progress.total} done`,
 				icon: 'refresh',
 				command: COMMANDS.RESET_SESSION,
 			}),

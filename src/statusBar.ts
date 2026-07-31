@@ -1,7 +1,12 @@
 import * as vscode from 'vscode';
 import { TimerPhase, TimerState, COMMANDS, phaseLabel } from './types';
-import { cyclePosition, describePhase, formatDuration, remainingSeconds } from './cycle';
-import { getConfig } from './config';
+import {
+	cyclePosition,
+	cycleProgress,
+	describePhase,
+	formatDuration,
+	remainingSeconds,
+} from './cycle';
 
 export function createStatusBarItem(): vscode.StatusBarItem {
 	const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -16,7 +21,7 @@ function positionSuffix(state: TimerState): string {
 }
 
 function buildTooltip(state: TimerState): vscode.MarkdownString {
-	const config = getConfig();
+	const progress = cycleProgress(state);
 	const lines = [`**Slodoro — ${describePhase(state)}**`, ''];
 
 	if (state.phase === TimerPhase.Awaiting && state.pendingNext) {
@@ -26,7 +31,7 @@ function buildTooltip(state: TimerState): vscode.MarkdownString {
 	}
 
 	lines.push(
-		`Focus sessions in this cycle: ${state.completedFocusSessions}/${config.sessionsBeforeLongBreak}`,
+		`Focus sessions in this cycle: ${progress.done}/${progress.total}`,
 		`Completed in total: ${state.totalCompletedFocusSessions}`,
 		'',
 		'_Click to open the Slodoro menu._',
@@ -39,12 +44,14 @@ function buildTooltip(state: TimerState): vscode.MarkdownString {
 
 export function updateStatusBar(item: vscode.StatusBarItem, state: TimerState): void {
 	switch (state.phase) {
-		case TimerPhase.Idle:
+		case TimerPhase.Idle: {
+			const progress = cycleProgress(state);
 			item.text =
-				state.completedFocusSessions > 0
-					? `$(clock) Slodoro ${state.completedFocusSessions}/${getConfig().sessionsBeforeLongBreak}`
+				progress.done > 0
+					? `$(clock) Slodoro ${progress.done}/${progress.total}`
 					: '$(clock) Slodoro';
 			break;
+		}
 		case TimerPhase.Focus:
 			item.text = `$(flame) ${formatDuration(remainingSeconds(state))}${positionSuffix(state)}`;
 			break;

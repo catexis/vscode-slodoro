@@ -150,5 +150,6 @@ function normalize(value: unknown): TimerState {
 		ownerHeartbeat: (raw.ownerHeartbeat as number) ?? 0,
 		revision: (raw.revision as number) ?? 0,
 		phaseDurationSeconds: (raw.phaseDurationSeconds as number | null) ?? null,
+		phaseStartedAt: (raw.phaseStartedAt as number | null) ?? null,
 	};
 }

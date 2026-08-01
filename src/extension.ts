@@ -187,6 +187,9 @@ function prepareInitialState(state: TimerState | undefined): TimerState | undefi
 		phaseBeforePause: state.phase,
 		endTimestamp: null,
 		frozenRemaining: remainingSeconds(state),
+		// The segment this state was written in ended when the window died; time from it is not
+		// counted (the machine may have been off for days), and resuming starts a fresh one.
+		phaseStartedAt: null,
 	};
 }
 
@@ -240,8 +243,9 @@ function discardSession(state: TimerState): void {
 }
 
 /**
- * Shows the statistics for a calendar period. Only fully completed phases are counted (see
- * `history.ts`), so the numbers never include an interval the user cut short.
+ * Shows the statistics for a calendar period. By default only fully completed phases are counted
+ * (see `history.ts`), so the numbers never include an interval the user cut short;
+ * `slodoro.fullFocusTrackingEnabled` adds all focus time on top of that.
  */
 function showStats(period: 'day' | 'week'): void {
 	const config = getConfig();

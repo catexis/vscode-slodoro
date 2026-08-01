@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import {
+	FOCUS_PHASES,
 	OWNER_STALE_MS,
 	RUNNING_PHASES,
 	SlodoroConfig,
@@ -44,6 +45,7 @@ export function idleState(): TimerState {
 		ownerHeartbeat: 0,
 		revision: 0,
 		phaseDurationSeconds: null,
+		phaseStartedAt: null,
 	};
 }
 
@@ -110,6 +112,8 @@ export class PomodoroTimer {
 					phaseBeforePause: null,
 					pendingNext: null,
 					ownerId: this.windowId,
+					// A new focus segment starts here; the one before the pause was already recorded.
+					phaseStartedAt: Date.now(),
 				});
 				if (resumed === TimerPhase.Focus) {
 					void activateFocus(Math.ceil(remaining / 60));
@@ -124,6 +128,8 @@ export class PomodoroTimer {
 				const next = nextDuePhase(this.state);
 				const seconds = configuredSeconds(next, config);
 				logInfo('Starting phase', { from: this.state.phase, phase: next, seconds });
+				// The manual focus this replaces is focus time too.
+				this.recordFocusSegment(this.state.phase, false);
 				this.beginPhase(next, seconds);
 				return;
 			}
@@ -160,12 +166,15 @@ export class PomodoroTimer {
 		this.decisionEpoch++;
 		const remaining = remainingSeconds(this.state);
 		logInfo('Pausing', { phase: this.state.phase, remaining });
+		// The segment worked so far is banked now; the rest is recorded when the resumed phase ends.
+		this.recordFocusSegment(this.state.phase, false);
 		this.commit({
 			phase: TimerPhase.Paused,
 			phaseBeforePause: this.state.phase,
 			endTimestamp: null,
 			frozenRemaining: remaining,
 			ownerId: this.windowId,
+			phaseStartedAt: null,
 		});
 	}
 
@@ -183,6 +192,7 @@ export class PomodoroTimer {
 			phase: this.state.phase,
 			keptSessions: this.state.completedFocusSessions,
 		});
+		this.recordFocusSegment(this.state.phase, false);
 		this.commit({
 			phase: TimerPhase.Idle,
 			endTimestamp: null,
@@ -190,6 +200,7 @@ export class PomodoroTimer {
 			phaseBeforePause: null,
 			pendingNext: null,
 			ownerId: null,
+			phaseStartedAt: null,
 		});
 		void deactivateFocus();
 	}
@@ -228,6 +239,7 @@ export class PomodoroTimer {
 			pendingNext: null,
 			ownerId: this.windowId,
 			phaseDurationSeconds: null,
+			phaseStartedAt: Date.now(),
 		});
 		void activateFocus(null);
 	}
@@ -238,11 +250,13 @@ export class PomodoroTimer {
 		}
 		this.decisionEpoch++;
 		logInfo('Manual focus off');
+		this.recordFocusSegment(TimerPhase.ManualFocus, false);
 		this.commit({
 			phase: TimerPhase.Idle,
 			endTimestamp: null,
 			frozenRemaining: null,
 			ownerId: null,
+			phaseStartedAt: null,
 		});
 		void deactivateFocus();
 	}
@@ -287,12 +301,36 @@ export class PomodoroTimer {
 			pendingNext: null,
 			ownerId: this.windowId,
 			phaseDurationSeconds: durationSeconds,
+			phaseStartedAt: phase === TimerPhase.Focus ? Date.now() : null,
 		});
 		if (phase === TimerPhase.Focus) {
 			void activateFocus(Math.ceil(durationSeconds / 60));
 		} else {
 			void deactivateFocus();
 		}
+	}
+
+	/**
+	 * Records the focus time worked since `phaseStartedAt` when `slodoro.fullFocusTrackingEnabled`
+	 * is on, and returns true if it did. Every way out of a focus phase goes through here — Stop,
+	 * Skip, Pause, manual focus off, starting a Pomodoro out of manual focus, and expiry — so all
+	 * focus time lands in the statistics exactly once. The measurement is per *segment* (it restarts
+	 * on resume), so a paused stretch is never counted and a resumed phase is not counted twice.
+	 * With the setting off nothing is recorded here and only fully completed phases are kept, which
+	 * is the historical behaviour.
+	 */
+	private recordFocusSegment(phase: TimerPhase, complete: boolean): boolean {
+		if (!getConfig().fullFocusTrackingEnabled || !FOCUS_PHASES.includes(phase)) {
+			return false;
+		}
+		const startedAt = this.state.phaseStartedAt;
+		if (startedAt === null) {
+			return false;
+		}
+		const seconds = (Date.now() - startedAt) / 1000;
+		logDebug('Recording focus time (full tracking)', { phase, seconds, complete });
+		recordCompletedPhase(phase, seconds, { complete });
+		return true;
 	}
 
 	private claimOwnership(reason: string): void {
@@ -415,9 +453,14 @@ export class PomodoroTimer {
 
 		patch.pendingNext = next;
 		patch.phaseDurationSeconds = null;
-		// Statistics count finished intervals only: a phase ended early by Skip/Stop is deliberately
-		// not recorded, so "hours worked" never includes time the user cut short.
-		if (reason === 'expired') {
+		patch.phaseStartedAt = null;
+		// With full focus tracking on, a focus phase is measured by its elapsed segment(s) instead —
+		// that is what makes a phase cut short by Skip, or one that was paused in between, count for
+		// exactly the time actually worked. `recordFocusSegment` reports whether it took over.
+		const trackedAsFocusSegment = this.recordFocusSegment(phase, reason === 'expired');
+		// Otherwise statistics count finished intervals only: a phase ended early by Skip/Stop is
+		// deliberately not recorded, so "hours worked" never includes time the user cut short.
+		if (!trackedAsFocusSegment && reason === 'expired') {
 			recordCompletedPhase(
 				phase,
 				this.state.phaseDurationSeconds ?? configuredSeconds(phase, config),

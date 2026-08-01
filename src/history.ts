@@ -9,8 +9,10 @@ import { logDebug, logError } from './log';
  * state itself lives in a file: `globalState` is cached per window, so a phase finished by one
  * window would be invisible to the statistics shown in another one until it reloads.
  *
- * Only *fully completed* phases are recorded — a phase ended by Stop/Skip and open-ended manual
- * focus never produce an entry, so "hours worked" is always a sum of finished intervals.
+ * By default only *fully completed* phases are recorded — a phase ended by Stop/Skip and open-ended
+ * manual focus never produce an entry, so "hours worked" is a sum of finished intervals. With
+ * `slodoro.fullFocusTrackingEnabled` the timer additionally records partial focus intervals
+ * (`complete: false`), which count towards the focused time but never towards the session count.
  */
 let historyFilePath: string;
 /**
@@ -82,23 +84,32 @@ function readEntries(): HistoryEntry[] {
 }
 
 /**
- * Appends one completed phase. The file is re-read immediately before writing so an entry written
- * by another window between our last read and this write is not clobbered.
+ * Appends one recorded interval. The file is re-read immediately before writing so an entry written
+ * by another window between our last read and this write is not clobbered. `complete: false` marks
+ * a partial focus interval written by full focus tracking.
  */
-export function recordCompletedPhase(phase: TimerPhase, seconds: number): void {
+export function recordCompletedPhase(
+	phase: TimerPhase,
+	seconds: number,
+	options?: { complete?: boolean },
+): void {
 	if (!historyFilePath || seconds <= 0) {
 		return;
 	}
 	const entry: HistoryEntry = { phase, endedAt: Date.now(), seconds: Math.round(seconds) };
+	if (options?.complete === false) {
+		entry.complete = false;
+	}
 	const entries = prune([...readEntries(), entry]);
 
 	try {
 		fs.writeFileSync(historyFilePath, JSON.stringify(entries), 'utf8');
 		cachedEntries = entries;
 		cachedMtimeMs = fs.statSync(historyFilePath).mtimeMs;
-		logDebug('Completed phase recorded', {
+		logDebug('Phase interval recorded', {
 			phase,
 			seconds: entry.seconds,
+			complete: entry.complete !== false,
 			entries: entries.length,
 		});
 	} catch (error) {

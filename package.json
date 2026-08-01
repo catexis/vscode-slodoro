@@ -160,6 +160,11 @@
 					"default": true,
 					"description": "Show the \"Statistics — This Week\" entry in the Slodoro menu (same figures since Monday 00:00)."
 				},
+				"slodoro.fullFocusTrackingEnabled": {
+					"type": "boolean",
+					"default": false,
+					"markdownDescription": "Count **all** focus time in the statistics: manual focus, and focus phases ended early with Stop or Skip, are added for the time actually worked (paused stretches excluded). When off (the default), only focus phases that ran to their end are counted. The number of focus sessions always counts completed phases only."
+				},
 				"slodoro.osNotificationsEnabled": {
 					"type": "boolean",
 					"default": false,

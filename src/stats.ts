@@ -1,4 +1,4 @@
-import { BREAK_PHASES, HistoryEntry, TimerPhase } from './types';
+import { BREAK_PHASES, FOCUS_PHASES, HistoryEntry, TimerPhase } from './types';
 import { loadHistory } from './history';
 
 export interface StatsSummary {
@@ -29,8 +29,13 @@ export function summarize(entries: HistoryEntry[], from: number): StatsSummary {
 		if (entry.endedAt < from) {
 			continue;
 		}
-		if (entry.phase === TimerPhase.Focus) {
-			summary.focusSessions++;
+		if (FOCUS_PHASES.includes(entry.phase)) {
+			// Partial intervals (full focus tracking: manual focus, a phase cut short, a segment
+			// ended by a pause) add to the focused time but are not sessions — a session is still a
+			// focus phase that ran to its end.
+			if (entry.phase === TimerPhase.Focus && entry.complete !== false) {
+				summary.focusSessions++;
+			}
 			summary.focusSeconds += entry.seconds;
 		} else if (BREAK_PHASES.includes(entry.phase)) {
 			summary.breakSeconds += entry.seconds;

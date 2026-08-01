@@ -13,6 +13,7 @@ const DEFAULTS = {
 	dailyStatsEnabled: true,
 	weeklyStatsEnabled: true,
 	osNotificationsEnabled: false,
+	fullFocusTrackingEnabled: false,
 };
 
 function validateNumber(value: unknown, min: number, max: number, defaultValue: number): number {
@@ -60,6 +61,10 @@ export function getConfig(): SlodoroConfig {
 		osNotificationsEnabled: config.get<boolean>(
 			'osNotificationsEnabled',
 			DEFAULTS.osNotificationsEnabled,
+		),
+		fullFocusTrackingEnabled: config.get<boolean>(
+			'fullFocusTrackingEnabled',
+			DEFAULTS.fullFocusTrackingEnabled,
 		),
 	};
 }

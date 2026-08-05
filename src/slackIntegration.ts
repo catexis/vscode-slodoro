@@ -24,8 +24,8 @@ function enqueue(name: string, task: () => Promise<void>): Promise<void> {
 	return queue;
 }
 
-export function activateFocus(durationMinutes: number | null): Promise<void> {
-	return enqueue('activateFocus', () => runActivateFocus(durationMinutes));
+export function activateFocus(): Promise<void> {
+	return enqueue('activateFocus', () => runActivateFocus());
 }
 
 /**
@@ -37,7 +37,15 @@ export function deactivateFocus(options?: { force?: boolean }): Promise<void> {
 	return enqueue('deactivateFocus', () => runDeactivateFocus(options));
 }
 
-async function runActivateFocus(durationMinutes: number | null): Promise<void> {
+/**
+ * Focus in Slack is deliberately **open-ended**: no status expiration, DND set to Slack's maximum.
+ * Letting them expire with the phase meant a focus session that simply ran out cleared the status
+ * (and left the DND snooze standing, which Slack does not end as punctually), so the two surfaces
+ * disagreed the moment a Pomodoro finished. The rule now is that only an explicit move away from
+ * focus removes them — a break actually starting, Stop, Skip, manual focus off, or the integration
+ * being switched off — so the status stays exactly as long as the user keeps working.
+ */
+async function runActivateFocus(): Promise<void> {
 	const config = getConfig();
 	if (!config.slackEnabled) {
 		logDebug('Slack focus not activated: the integration is disabled in the settings');
@@ -53,15 +61,10 @@ async function runActivateFocus(durationMinutes: number | null): Promise<void> {
 	const text = config.slackStatusText;
 	const emoji = config.slackStatusEmoji;
 
-	let expiration = 0;
-	let dndMinutes = 1440; // Max Slack DND duration (24 * 60)
+	const expiration = 0; // No expiration: the status is removed by an explicit transition only.
+	const dndMinutes = 1440; // Max Slack DND duration (24 * 60)
 
-	if (durationMinutes !== null) {
-		expiration = Math.floor(Date.now() / 1000) + durationMinutes * 60;
-		dndMinutes = durationMinutes;
-	}
-
-	logDebug('Activating Slack focus', { durationMinutes, dndMinutes, text, emoji });
+	logDebug('Activating Slack focus', { dndMinutes, text, emoji });
 	await Promise.allSettled([
 		setSlackStatus(token, text, emoji, expiration),
 		setSlackDnd(token, dndMinutes),

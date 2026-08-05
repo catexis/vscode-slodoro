@@ -116,7 +116,7 @@ export class PomodoroTimer {
 					phaseStartedAt: Date.now(),
 				});
 				if (resumed === TimerPhase.Focus) {
-					void activateFocus(Math.ceil(remaining / 60));
+					void activateFocus();
 				}
 				return;
 			}
@@ -241,7 +241,7 @@ export class PomodoroTimer {
 			phaseDurationSeconds: null,
 			phaseStartedAt: Date.now(),
 		});
-		void activateFocus(null);
+		void activateFocus();
 	}
 
 	manualFocusOff(): void {
@@ -304,7 +304,7 @@ export class PomodoroTimer {
 			phaseStartedAt: phase === TimerPhase.Focus ? Date.now() : null,
 		});
 		if (phase === TimerPhase.Focus) {
-			void activateFocus(Math.ceil(durationSeconds / 60));
+			void activateFocus();
 		} else {
 			void deactivateFocus();
 		}
@@ -477,23 +477,19 @@ export class PomodoroTimer {
 		});
 		this.commit(patch);
 
-		// A focus phase that ran to its end does **not** clear Slack: the status and the DND it set
-		// carry an expiry equal to that end, so they lapse on their own. Clearing here used to race
-		// the re-arm that "Later" issues (and could leave DND on with no status). Only an explicit
-		// move away from focus clears: starting a break (`beginPhase`), Stop, Skip, manual focus off.
-		// A focus phase cut short by Skip is such a move — its status/DND still run into the future.
+		// A focus phase that ran to its end does **not** clear Slack. The status and DND are set
+		// open-ended, so the user stays "in focus" until they explicitly move away from it: a break
+		// actually starting (`beginPhase`), Stop, Skip, manual focus off. Clearing on expiry meant the
+		// status vanished the moment a Pomodoro finished while the DND snooze lingered — the two
+		// disagreed, and a user who kept working looked available. Skip *is* such an explicit move.
 		if (phase === TimerPhase.Focus && reason === 'skipped') {
 			void deactivateFocus();
 		}
 
-		void this.offerNextPhase(finishedLabel, phase, next);
+		void this.offerNextPhase(finishedLabel, next);
 	}
 
-	private async offerNextPhase(
-		finishedLabel: string,
-		finished: TimerPhase,
-		next: TimerPhase,
-	): Promise<void> {
+	private async offerNextPhase(finishedLabel: string, next: TimerPhase): Promise<void> {
 		const epoch = this.decisionEpoch;
 		const accepted = await promptNextPhase(finishedLabel, describePhase(this.state, next));
 
@@ -521,13 +517,8 @@ export class PomodoroTimer {
 		// — Start then offered the *next focus session* and the break could not be taken at all.
 		// "Skip it" (`skip()`) is the way to actually decline.
 		logInfo('Next phase postponed; it stays on offer', { phase: phaseLabel(next) });
-		// The user carries on working, so Slack keeps saying so. Nothing cleared the focus status
-		// here — but it expired with the phase that just ended, so it is re-set open-ended. Only an
-		// explicit "Later" does this: an ignored prompt never resolves, and re-activating for one
-		// would strand the status until the user noticed.
-		if (finished === TimerPhase.Focus) {
-			void activateFocus(null);
-		}
+		// Slack needs no re-arm here: the focus status and DND are open-ended and nothing cleared
+		// them when the phase ended, so they already say the user is still working.
 	}
 
 	/** Logs a one-line summary of the state this window starts with. */

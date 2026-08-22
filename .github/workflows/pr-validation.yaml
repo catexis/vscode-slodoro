@@ -37,5 +37,11 @@ jobs:
       - name: Run type checks
         run: npm run check-types
 
+      # VS Code needs a display, so on a headless runner the tests go through xvfb (xvfb-run ships
+      # with the ubuntu runner images). This runs both labelled configurations from
+      # .vscode-test.mjs: the trusted workspace and the Restricted Mode one.
+      - name: Run tests
+        run: xvfb-run -a npm test
+
       - name: Run build check
         run: npx vsce package --no-dependencies

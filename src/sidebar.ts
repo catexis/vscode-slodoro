@@ -288,14 +288,34 @@ export class SlodoroViewProvider implements vscode.TreeDataProvider<SlodoroItem>
 	private readonly changeEmitter = new vscode.EventEmitter<SlodoroItem | undefined>();
 	readonly onDidChangeTreeData = this.changeEmitter.event;
 	private state: TimerState;
+	/** A state arrived while the view was hidden; render it once the view is shown again. */
+	private renderPending = false;
 
 	constructor(initialState: TimerState) {
 		this.state = initialState;
 	}
 
-	update(state: TimerState): void {
+	/**
+	 * Takes the new state. The refresh is skipped while the view is hidden: the timer pushes a
+	 * state every second and rebuilding a tree nobody is looking at (including the statistics
+	 * groups, which read the history file) is wasted work.
+	 */
+	update(state: TimerState, options: { visible: boolean }): void {
 		this.state = state;
+		if (!options.visible) {
+			this.renderPending = true;
+			return;
+		}
+		this.renderPending = false;
 		this.changeEmitter.fire(undefined);
+	}
+
+	/** Renders the state that arrived while the view was hidden. */
+	flush(): void {
+		if (this.renderPending) {
+			this.renderPending = false;
+			this.changeEmitter.fire(undefined);
+		}
 	}
 
 	getTreeItem(element: SlodoroItem): vscode.TreeItem {
@@ -343,10 +363,18 @@ export class SlodoroViewProvider implements vscode.TreeDataProvider<SlodoroItem>
 export function createSidebar(initialState: TimerState): {
 	provider: SlodoroViewProvider;
 	view: vscode.TreeView<SlodoroItem>;
+	visibilityListener: vscode.Disposable;
 } {
 	const provider = new SlodoroViewProvider(initialState);
 	const view = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: provider });
-	return { provider, view };
+	// Updates are dropped while the view is hidden, so the last one has to be replayed when it
+	// becomes visible again — otherwise the panel would open on a stale countdown.
+	const visibilityListener = view.onDidChangeVisibility((e) => {
+		if (e.visible) {
+			provider.flush();
+		}
+	});
+	return { provider, view, visibilityListener };
 }
 
 /** Pushes the state into the tree and mirrors the countdown in the view title. */
@@ -355,8 +383,13 @@ export function updateSidebar(
 	view: vscode.TreeView<SlodoroItem>,
 	state: TimerState,
 ): void {
-	provider.update(state);
-	view.description = titleDescription(state);
+	provider.update(state, { visible: view.visible });
+	// Kept outside the visibility check: a hidden view still has to open on the current title, and
+	// the equality guard already makes an unchanged value free.
+	const description = titleDescription(state);
+	if (view.description !== description) {
+		view.description = description;
+	}
 }
 
 function titleDescription(state: TimerState): string {

@@ -14,7 +14,7 @@ import { initHistory } from './history';
 import { describeSummary, summarizeToday, summarizeWeek } from './stats';
 import { initSlack, hasSlackToken, setToken } from './slack';
 import { deactivateFocus } from './slackIntegration';
-import { getConfig, onConfigChange } from './config';
+import { getConfig, initConfig, onConfigChange } from './config';
 import { PomodoroTimer, idleState } from './timer';
 import { createStatusBarItem, updateStatusBar } from './statusBar';
 import { createSidebar, updateSidebar } from './sidebar';
@@ -38,6 +38,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		config: JSON.stringify(getConfig()),
 	});
 
+	initConfig(context);
 	initState(context);
 	initHistory(context);
 	initSlack(context);
@@ -51,20 +52,29 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(timer);
 	timer.logInitialState();
 
-	const { provider, view } = createSidebar(timer.getState());
-	context.subscriptions.push(view, provider);
+	const { provider, view, visibilityListener } = createSidebar(timer.getState());
+	context.subscriptions.push(view, provider, visibilityListener);
 
-	// Single render path for both surfaces, plus the context key the view's toolbar buttons are
-	// shown by — so a phase change can never leave one of them behind.
+	// Single render path for both surfaces, plus the context keys the view's toolbar buttons and
+	// the Command Palette entries are gated by — so a phase change can never leave one behind.
+	// `render` runs once a second, while the context keys only change on a phase change or a
+	// settings change; each `setContext` is a command round-trip, so the last values are kept and
+	// only a real change is published.
+	let publishedPhase: TimerPhase | undefined;
+	let publishedSlackEnabled: boolean | undefined;
 	const render = (state: TimerState) => {
 		updateStatusBar(statusBarItem, state);
 		updateSidebar(provider, view, state);
-		void vscode.commands.executeCommand('setContext', PHASE_CONTEXT_KEY, state.phase);
-		void vscode.commands.executeCommand(
-			'setContext',
-			SLACK_ENABLED_CONTEXT_KEY,
-			getConfig().slackEnabled,
-		);
+
+		if (publishedPhase !== state.phase) {
+			publishedPhase = state.phase;
+			void vscode.commands.executeCommand('setContext', PHASE_CONTEXT_KEY, state.phase);
+		}
+		const slackEnabled = getConfig().slackEnabled;
+		if (publishedSlackEnabled !== slackEnabled) {
+			publishedSlackEnabled = slackEnabled;
+			void vscode.commands.executeCommand('setContext', SLACK_ENABLED_CONTEXT_KEY, slackEnabled);
+		}
 	};
 
 	context.subscriptions.push(

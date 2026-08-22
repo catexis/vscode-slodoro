@@ -88,6 +88,11 @@ export interface SlodoroConfig {
 	weeklyStatsEnabled: boolean;
 	osNotificationsEnabled: boolean;
 	/**
+	 * Show the editor notification offering the next phase. When off, the pending phase is still
+	 * rendered by the status bar and the sidebar, so the session can always be continued.
+	 */
+	phaseNotificationsEnabled: boolean;
+	/**
 	 * Count *all* focus time in the statistics — including manual focus and focus cut short by
 	 * Stop/Skip — instead of only fully completed focus phases. Off by default.
 	 */

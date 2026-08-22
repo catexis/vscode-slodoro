@@ -1,16 +1,44 @@
 {
 	"name": "slodoro-code",
-	"displayName": "slodoro-code",
-	"description": "Slack Pomodoro Timer",
+	"displayName": "Slodoro",
+	"description": "%extension.description%",
 	"version": "0.0.1",
 	"publisher": "andrey",
+	"license": "SEE LICENSE IN LICENSE.md",
 	"icon": "assets/icon.png",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/catexis/vscode-slodoro.git"
+	},
+	"bugs": {
+		"url": "https://github.com/catexis/vscode-slodoro/issues"
+	},
+	"homepage": "https://github.com/catexis/vscode-slodoro#readme",
 	"engines": {
-		"vscode": "^1.110.0"
+		"vscode": "^1.75.0"
 	},
 	"categories": [
 		"Other"
 	],
+	"keywords": [
+		"pomodoro",
+		"timer",
+		"focus",
+		"slack",
+		"do not disturb"
+	],
+	"extensionKind": [
+		"ui",
+		"workspace"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true
+		},
+		"virtualWorkspaces": {
+			"supported": true
+		}
+	},
 	"activationEvents": [
 		"onStartupFinished"
 	],
@@ -20,7 +48,7 @@
 			"activitybar": [
 				{
 					"id": "slodoro",
-					"title": "Slodoro",
+					"title": "%viewsContainer.slodoro.title%",
 					"icon": "assets/activitybar-icon.svg"
 				}
 			]
@@ -29,7 +57,8 @@
 			"slodoro": [
 				{
 					"id": "slodoro.panel",
-					"name": "Timer",
+					"name": "%view.panel.name%",
+					"contextualTitle": "%viewsContainer.slodoro.title%",
 					"icon": "assets/activitybar-icon.svg"
 				}
 			]
@@ -39,6 +68,46 @@
 				{
 					"command": "slodoro-code.refreshView",
 					"when": "false"
+				},
+				{
+					"command": "slodoro-code.start",
+					"when": "slodoro.phase == Idle || slodoro.phase == Paused"
+				},
+				{
+					"command": "slodoro-code.startPending",
+					"when": "slodoro.phase == Awaiting"
+				},
+				{
+					"command": "slodoro-code.pause",
+					"when": "slodoro.phase == Focus || slodoro.phase == ShortBreak || slodoro.phase == LongBreak"
+				},
+				{
+					"command": "slodoro-code.skip",
+					"when": "slodoro.phase == Focus || slodoro.phase == ShortBreak || slodoro.phase == LongBreak"
+				},
+				{
+					"command": "slodoro-code.stop",
+					"when": "slodoro.phase != Idle"
+				},
+				{
+					"command": "slodoro-code.manualFocusOn",
+					"when": "slodoro.phase == Idle"
+				},
+				{
+					"command": "slodoro-code.manualFocusOff",
+					"when": "slodoro.phase == ManualFocus"
+				},
+				{
+					"command": "slodoro-code.setSlackToken",
+					"when": "slodoro.slackEnabled"
+				},
+				{
+					"command": "slodoro-code.showDayStats",
+					"when": "config.slodoro.dailyStatsEnabled"
+				},
+				{
+					"command": "slodoro-code.showWeekStats",
+					"when": "config.slodoro.weeklyStatsEnabled"
 				}
 			],
 			"view/title": [
@@ -110,152 +179,185 @@
 			]
 		},
 		"configuration": {
-			"title": "Slodoro",
+			"title": "%viewsContainer.slodoro.title%",
 			"properties": {
 				"slodoro.focusDuration": {
 					"type": "integer",
 					"default": 25,
 					"minimum": 10,
 					"maximum": 50,
-					"description": "Focus duration in minutes (10-50)"
+					"scope": "application",
+					"description": "%config.focusDuration.description%"
 				},
 				"slodoro.shortBreakDuration": {
 					"type": "integer",
 					"default": 5,
 					"minimum": 3,
 					"maximum": 15,
-					"description": "Short break duration in minutes (3-15)"
+					"scope": "application",
+					"description": "%config.shortBreakDuration.description%"
 				},
 				"slodoro.longBreakDuration": {
 					"type": "integer",
 					"default": 15,
 					"minimum": 10,
 					"maximum": 30,
-					"description": "Long break duration in minutes (10-30)"
+					"scope": "application",
+					"description": "%config.longBreakDuration.description%"
 				},
 				"slodoro.sessionsBeforeLongBreak": {
 					"type": "integer",
 					"default": 4,
 					"minimum": 1,
 					"maximum": 10,
-					"description": "Number of focus sessions before a long break (1-10)"
+					"scope": "application",
+					"description": "%config.sessionsBeforeLongBreak.description%"
 				},
 				"slodoro.longBreakEnabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Enable long break"
+					"scope": "application",
+					"description": "%config.longBreakEnabled.description%"
 				},
 				"slodoro.slackEnabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Enable the Slack integration (status and Do Not Disturb during focus). When switched off, Slodoro clears the status and DND it had set and stops calling Slack; the stored token is kept."
+					"scope": "application",
+					"description": "%config.slackEnabled.description%"
 				},
 				"slodoro.dailyStatsEnabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Show the \"Statistics — Today\" entry in the Slodoro menu (completed focus sessions, hours focused, time on breaks since midnight)."
+					"scope": "application",
+					"description": "%config.dailyStatsEnabled.description%"
 				},
 				"slodoro.weeklyStatsEnabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Show the \"Statistics — This Week\" entry in the Slodoro menu (same figures since Monday 00:00)."
+					"scope": "application",
+					"description": "%config.weeklyStatsEnabled.description%"
 				},
 				"slodoro.fullFocusTrackingEnabled": {
 					"type": "boolean",
 					"default": false,
-					"markdownDescription": "Count **all** focus time in the statistics: manual focus, and focus phases ended early with Stop or Skip, are added for the time actually worked (paused stretches excluded). When off (the default), only focus phases that ran to their end are counted. The number of focus sessions always counts completed phases only."
+					"scope": "application",
+					"markdownDescription": "%config.fullFocusTrackingEnabled.description%"
+				},
+				"slodoro.phaseNotificationsEnabled": {
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"markdownDescription": "%config.phaseNotificationsEnabled.description%"
 				},
 				"slodoro.osNotificationsEnabled": {
 					"type": "boolean",
 					"default": false,
-					"markdownDescription": "Also show phase-transition notifications as desktop notifications, outside the editor. **Supported platforms: Linux only** (requires the `notify-send` command); ignored on macOS and Windows. The Start/Later buttons remain in the editor notification, since a desktop notification cannot carry them."
+					"scope": "machine",
+					"markdownDescription": "%config.osNotificationsEnabled.description%"
 				},
 				"slodoro.slackStatusText": {
 					"type": "string",
 					"default": "Focusing",
-					"description": "Slack status text during focus"
+					"scope": "application",
+					"description": "%config.slackStatusText.description%"
 				},
 				"slodoro.slackStatusEmoji": {
 					"type": "string",
 					"default": ":tomato:",
-					"description": "Slack status emoji during focus"
+					"scope": "application",
+					"description": "%config.slackStatusEmoji.description%"
 				}
 			}
 		},
 		"commands": [
 			{
 				"command": "slodoro-code.showMenu",
-				"title": "Slodoro: Menu",
+				"category": "%extension.category%",
+				"title": "%command.showMenu.title%",
 				"icon": "$(list-unordered)"
 			},
 			{
 				"command": "slodoro-code.start",
-				"title": "Slodoro: Start",
+				"category": "%extension.category%",
+				"title": "%command.start.title%",
 				"icon": "$(play)"
 			},
 			{
 				"command": "slodoro-code.pause",
-				"title": "Slodoro: Pause",
+				"category": "%extension.category%",
+				"title": "%command.pause.title%",
 				"icon": "$(debug-pause)"
 			},
 			{
 				"command": "slodoro-code.stop",
-				"title": "Slodoro: Stop",
+				"category": "%extension.category%",
+				"title": "%command.stop.title%",
 				"icon": "$(debug-stop)"
 			},
 			{
 				"command": "slodoro-code.skip",
-				"title": "Slodoro: Skip Phase",
+				"category": "%extension.category%",
+				"title": "%command.skip.title%",
 				"icon": "$(chevron-right)"
 			},
 			{
 				"command": "slodoro-code.manualFocusOn",
-				"title": "Slodoro: Manual Focus On",
+				"category": "%extension.category%",
+				"title": "%command.manualFocusOn.title%",
 				"icon": "$(flame)"
 			},
 			{
 				"command": "slodoro-code.manualFocusOff",
-				"title": "Slodoro: Manual Focus Off",
+				"category": "%extension.category%",
+				"title": "%command.manualFocusOff.title%",
 				"icon": "$(circle-slash)"
 			},
 			{
 				"command": "slodoro-code.startPending",
-				"title": "Slodoro: Start Next Phase",
+				"category": "%extension.category%",
+				"title": "%command.startPending.title%",
 				"icon": "$(play)"
 			},
 			{
 				"command": "slodoro-code.resetSession",
-				"title": "Slodoro: Reset Cycle Counter",
+				"category": "%extension.category%",
+				"title": "%command.resetSession.title%",
 				"icon": "$(refresh)"
 			},
 			{
 				"command": "slodoro-code.showLog",
-				"title": "Slodoro: Show Log",
+				"category": "%extension.category%",
+				"title": "%command.showLog.title%",
 				"icon": "$(output)"
 			},
 			{
 				"command": "slodoro-code.showDayStats",
-				"title": "Slodoro: Statistics — Today",
+				"category": "%extension.category%",
+				"title": "%command.showDayStats.title%",
 				"icon": "$(calendar)"
 			},
 			{
 				"command": "slodoro-code.showWeekStats",
-				"title": "Slodoro: Statistics — This Week",
+				"category": "%extension.category%",
+				"title": "%command.showWeekStats.title%",
 				"icon": "$(graph)"
 			},
 			{
 				"command": "slodoro-code.setSlackToken",
-				"title": "Slodoro: Set Slack Token",
+				"category": "%extension.category%",
+				"title": "%command.setSlackToken.title%",
 				"icon": "$(key)"
 			},
 			{
 				"command": "slodoro-code.openSettings",
-				"title": "Slodoro: Open Settings",
+				"category": "%extension.category%",
+				"title": "%command.openSettings.title%",
 				"icon": "$(gear)"
 			},
 			{
 				"command": "slodoro-code.refreshView",
-				"title": "Slodoro: Refresh Panel",
+				"category": "%extension.category%",
+				"title": "%command.refreshView.title%",
 				"icon": "$(sync)"
 			}
 		]
@@ -278,7 +380,7 @@
 	"devDependencies": {
 		"@types/mocha": "^10.0.10",
 		"@types/node": "22.x",
-		"@types/vscode": "^1.110.0",
+		"@types/vscode": "1.75.x",
 		"@vscode/test-cli": "^0.0.12",
 		"@vscode/test-electron": "^2.5.2",
 		"esbuild": "^0.27.2",

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { SECRET_STORAGE_SLACK_TOKEN_KEY } from './types';
+import { COMMANDS, SECRET_STORAGE_SLACK_TOKEN_KEY } from './types';
 import { logDebug, logError as logToChannel } from './log';
 
 let secretStorage: vscode.SecretStorage;
@@ -30,12 +30,19 @@ export async function setToken(token: string): Promise<void> {
 
 function logError(message: string, error: unknown): void {
 	logToChannel(message, error);
-	if (!hasShownErrorWarning) {
-		vscode.window.showWarningMessage(
-			`Slodoro Slack API Error: ${message}. Check output channel for details.`,
-		);
-		hasShownErrorWarning = true;
+	if (hasShownErrorWarning) {
+		return;
 	}
+	// One warning per session (a Slack outage would otherwise produce one per call), and it carries
+	// the way to the details instead of asking the user to find the output channel themselves.
+	hasShownErrorWarning = true;
+	void vscode.window
+		.showWarningMessage(`Slodoro: ${message}. The timer itself keeps running.`, 'Show Log')
+		.then((selection) => {
+			if (selection === 'Show Log') {
+				void vscode.commands.executeCommand(COMMANDS.SHOW_LOG);
+			}
+		});
 }
 
 export async function setSlackStatus(

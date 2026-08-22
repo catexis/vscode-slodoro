@@ -37,15 +37,27 @@ export interface TimerState {
 	 * current setting so changing a duration mid-phase cannot rewrite what was already worked.
 	 */
 	phaseDurationSeconds: number | null;
+	/**
+	 * `Date.now()` of the moment the current focus segment started (phase start, resume from pause,
+	 * manual focus on). Full focus tracking measures elapsed time from here, so a paused stretch is
+	 * never counted; `null` outside a focus phase.
+	 */
+	phaseStartedAt: number | null;
 }
 
-/** One fully completed phase, as stored in the history file and aggregated by `stats.ts`. */
+/** One recorded phase, as stored in the history file and aggregated by `stats.ts`. */
 export interface HistoryEntry {
 	phase: TimerPhase;
 	/** `Date.now()` of the moment the phase completed. */
 	endedAt: number;
-	/** Full length of the completed phase in seconds. */
+	/** Length of the recorded interval in seconds. */
 	seconds: number;
+	/**
+	 * `false` for a partial interval recorded by full focus tracking (a focus phase cut short, a
+	 * segment ended by a pause, manual focus). Absent means a fully completed phase — entries
+	 * written before full focus tracking existed are all complete.
+	 */
+	complete?: boolean;
 }
 
 /** Phases with a running countdown (an active `endTimestamp` and interval). */
@@ -75,6 +87,16 @@ export interface SlodoroConfig {
 	dailyStatsEnabled: boolean;
 	weeklyStatsEnabled: boolean;
 	osNotificationsEnabled: boolean;
+	/**
+	 * Show the editor notification offering the next phase. When off, the pending phase is still
+	 * rendered by the status bar and the sidebar, so the session can always be continued.
+	 */
+	phaseNotificationsEnabled: boolean;
+	/**
+	 * Count *all* focus time in the statistics — including manual focus and focus cut short by
+	 * Stop/Skip — instead of only fully completed focus phases. Off by default.
+	 */
+	fullFocusTrackingEnabled: boolean;
 }
 
 export const GLOBAL_STATE_TIMER_KEY = 'slodoro.timerState';
@@ -100,7 +122,22 @@ export const COMMANDS = {
 	SHOW_LOG: 'slodoro-code.showLog',
 	SHOW_DAY_STATS: 'slodoro-code.showDayStats',
 	SHOW_WEEK_STATS: 'slodoro-code.showWeekStats',
+	OPEN_SETTINGS: 'slodoro-code.openSettings',
+	REFRESH_VIEW: 'slodoro-code.refreshView',
 } as const;
+
+/** Id of the sidebar tree view (`contributes.views` in `package.json`). */
+export const VIEW_ID = 'slodoro.panel';
+/**
+ * Context key mirroring `TimerState.phase`, set on every state change so the view's toolbar
+ * buttons can be shown per phase through `when` clauses instead of being toggled from code.
+ */
+export const PHASE_CONTEXT_KEY = 'slodoro.phase';
+/**
+ * Mirrors `slodoro.slackEnabled`, so the Slack entries in the view's menu can be hidden by the same
+ * condition the tree hides them under instead of the two drifting apart.
+ */
+export const SLACK_ENABLED_CONTEXT_KEY = 'slodoro.slackEnabled';
 
 /** Human-readable phase label used in the status bar, notifications and logs. */
 export function phaseLabel(phase: TimerPhase): string {

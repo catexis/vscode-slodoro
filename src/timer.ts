@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import {
+	FOCUS_PHASES,
 	OWNER_STALE_MS,
 	RUNNING_PHASES,
 	SlodoroConfig,
@@ -12,7 +13,7 @@ import { loadStateIfChanged, saveState } from './state';
 import { activateFocus, deactivateFocus } from './slackIntegration';
 import { promptNextPhase } from './notifications';
 import { logDebug, logInfo, logTrace, logWarn } from './log';
-import { describePhase, remainingSeconds } from './cycle';
+import { describePhase, nextDuePhase, remainingSeconds } from './cycle';
 import { recordCompletedPhase } from './history';
 
 const TICK_MS = 1000;
@@ -44,6 +45,7 @@ export function idleState(): TimerState {
 		ownerHeartbeat: 0,
 		revision: 0,
 		phaseDurationSeconds: null,
+		phaseStartedAt: null,
 	};
 }
 
@@ -110,18 +112,27 @@ export class PomodoroTimer {
 					phaseBeforePause: null,
 					pendingNext: null,
 					ownerId: this.windowId,
+					// A new focus segment starts here; the one before the pause was already recorded.
+					phaseStartedAt: Date.now(),
 				});
 				if (resumed === TimerPhase.Focus) {
-					void activateFocus(Math.ceil(remaining / 60));
+					void activateFocus();
 				}
 				return;
 			}
 			case TimerPhase.Idle:
-			case TimerPhase.ManualFocus:
+			case TimerPhase.ManualFocus: {
 				// Starting a Pomodoro from manual mode intentionally replaces the open-ended focus.
-				logInfo('Starting focus', { from: this.state.phase, minutes: config.focusDuration });
-				this.beginPhase(TimerPhase.Focus, config.focusDuration * 60);
+				// A long break that was declined is still due, so it — not a focus session past the
+				// end of the cycle — is what Start begins.
+				const next = nextDuePhase(this.state);
+				const seconds = configuredSeconds(next, config);
+				logInfo('Starting phase', { from: this.state.phase, phase: next, seconds });
+				// The manual focus this replaces is focus time too.
+				this.recordFocusSegment(this.state.phase, false);
+				this.beginPhase(next, seconds);
 				return;
+			}
 			default:
 				logDebug('Start ignored: a phase is already running', { phase: this.state.phase });
 		}
@@ -155,12 +166,15 @@ export class PomodoroTimer {
 		this.decisionEpoch++;
 		const remaining = remainingSeconds(this.state);
 		logInfo('Pausing', { phase: this.state.phase, remaining });
+		// The segment worked so far is banked now; the rest is recorded when the resumed phase ends.
+		this.recordFocusSegment(this.state.phase, false);
 		this.commit({
 			phase: TimerPhase.Paused,
 			phaseBeforePause: this.state.phase,
 			endTimestamp: null,
 			frozenRemaining: remaining,
 			ownerId: this.windowId,
+			phaseStartedAt: null,
 		});
 	}
 
@@ -178,6 +192,7 @@ export class PomodoroTimer {
 			phase: this.state.phase,
 			keptSessions: this.state.completedFocusSessions,
 		});
+		this.recordFocusSegment(this.state.phase, false);
 		this.commit({
 			phase: TimerPhase.Idle,
 			endTimestamp: null,
@@ -185,6 +200,7 @@ export class PomodoroTimer {
 			phaseBeforePause: null,
 			pendingNext: null,
 			ownerId: null,
+			phaseStartedAt: null,
 		});
 		void deactivateFocus();
 	}
@@ -195,6 +211,8 @@ export class PomodoroTimer {
 			logInfo('Declining the pending phase', { pending: this.state.pendingNext });
 			this.decisionEpoch++;
 			this.commit({ phase: TimerPhase.Idle, pendingNext: null, ownerId: null });
+			// Clears the focus status a postponed offer ("Later") may have kept alive.
+			void deactivateFocus();
 			return;
 		}
 		if (!RUNNING_PHASES.includes(this.state.phase)) {
@@ -221,8 +239,9 @@ export class PomodoroTimer {
 			pendingNext: null,
 			ownerId: this.windowId,
 			phaseDurationSeconds: null,
+			phaseStartedAt: Date.now(),
 		});
-		void activateFocus(null);
+		void activateFocus();
 	}
 
 	manualFocusOff(): void {
@@ -231,11 +250,13 @@ export class PomodoroTimer {
 		}
 		this.decisionEpoch++;
 		logInfo('Manual focus off');
+		this.recordFocusSegment(TimerPhase.ManualFocus, false);
 		this.commit({
 			phase: TimerPhase.Idle,
 			endTimestamp: null,
 			frozenRemaining: null,
 			ownerId: null,
+			phaseStartedAt: null,
 		});
 		void deactivateFocus();
 	}
@@ -280,12 +301,36 @@ export class PomodoroTimer {
 			pendingNext: null,
 			ownerId: this.windowId,
 			phaseDurationSeconds: durationSeconds,
+			phaseStartedAt: phase === TimerPhase.Focus ? Date.now() : null,
 		});
 		if (phase === TimerPhase.Focus) {
-			void activateFocus(Math.ceil(durationSeconds / 60));
+			void activateFocus();
 		} else {
 			void deactivateFocus();
 		}
+	}
+
+	/**
+	 * Records the focus time worked since `phaseStartedAt` when `slodoro.fullFocusTrackingEnabled`
+	 * is on, and returns true if it did. Every way out of a focus phase goes through here — Stop,
+	 * Skip, Pause, manual focus off, starting a Pomodoro out of manual focus, and expiry — so all
+	 * focus time lands in the statistics exactly once. The measurement is per *segment* (it restarts
+	 * on resume), so a paused stretch is never counted and a resumed phase is not counted twice.
+	 * With the setting off nothing is recorded here and only fully completed phases are kept, which
+	 * is the historical behaviour.
+	 */
+	private recordFocusSegment(phase: TimerPhase, complete: boolean): boolean {
+		if (!getConfig().fullFocusTrackingEnabled || !FOCUS_PHASES.includes(phase)) {
+			return false;
+		}
+		const startedAt = this.state.phaseStartedAt;
+		if (startedAt === null) {
+			return false;
+		}
+		const seconds = (Date.now() - startedAt) / 1000;
+		logDebug('Recording focus time (full tracking)', { phase, seconds, complete });
+		recordCompletedPhase(phase, seconds, { complete });
+		return true;
 	}
 
 	private claimOwnership(reason: string): void {
@@ -408,9 +453,14 @@ export class PomodoroTimer {
 
 		patch.pendingNext = next;
 		patch.phaseDurationSeconds = null;
-		// Statistics count finished intervals only: a phase ended early by Skip/Stop is deliberately
-		// not recorded, so "hours worked" never includes time the user cut short.
-		if (reason === 'expired') {
+		patch.phaseStartedAt = null;
+		// With full focus tracking on, a focus phase is measured by its elapsed segment(s) instead —
+		// that is what makes a phase cut short by Skip, or one that was paused in between, count for
+		// exactly the time actually worked. `recordFocusSegment` reports whether it took over.
+		const trackedAsFocusSegment = this.recordFocusSegment(phase, reason === 'expired');
+		// Otherwise statistics count finished intervals only: a phase ended early by Skip/Stop is
+		// deliberately not recorded, so "hours worked" never includes time the user cut short.
+		if (!trackedAsFocusSegment && reason === 'expired') {
 			recordCompletedPhase(
 				phase,
 				this.state.phaseDurationSeconds ?? configuredSeconds(phase, config),
@@ -427,7 +477,12 @@ export class PomodoroTimer {
 		});
 		this.commit(patch);
 
-		if (phase === TimerPhase.Focus) {
+		// A focus phase that ran to its end does **not** clear Slack. The status and DND are set
+		// open-ended, so the user stays "in focus" until they explicitly move away from it: a break
+		// actually starting (`beginPhase`), Stop, Skip, manual focus off. Clearing on expiry meant the
+		// status vanished the moment a Pomodoro finished while the DND snooze lingered — the two
+		// disagreed, and a user who kept working looked available. Skip *is* such an explicit move.
+		if (phase === TimerPhase.Focus && reason === 'skipped') {
 			void deactivateFocus();
 		}
 
@@ -457,8 +512,13 @@ export class PomodoroTimer {
 			this.startPending();
 			return;
 		}
-		logInfo('Next phase declined', { phase: phaseLabel(next) });
-		this.commit({ phase: TimerPhase.Idle, pendingNext: null, ownerId: null });
+		// "Later" defers the offer, it does not decline it: the phase stays `Awaiting` so the break
+		// that was just postponed is still what Start begins. Dropping to `Idle` here used to lose it
+		// — Start then offered the *next focus session* and the break could not be taken at all.
+		// "Skip it" (`skip()`) is the way to actually decline.
+		logInfo('Next phase postponed; it stays on offer', { phase: phaseLabel(next) });
+		// Slack needs no re-arm here: the focus status and DND are open-ended and nothing cleared
+		// them when the phase ended, so they already say the user is still working.
 	}
 
 	/** Logs a one-line summary of the state this window starts with. */

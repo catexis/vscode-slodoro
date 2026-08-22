@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
 import * as vscode from 'vscode';
-import { getConfig } from './config';
-import { logDebug, logWarn } from './log';
+import { disablePhaseNotifications, getConfig } from './config';
+import { logDebug, logInfo, logWarn } from './log';
+
+/** The "don't show again" action every notification with actions is expected to offer. */
+const DISABLE_ACTION = "Don't show again";
 
 /**
  * Offers the next phase. Resolves to `undefined` when the notification was dismissed or auto-hidden
@@ -17,12 +20,25 @@ export async function promptNextPhase(
 	// answer is still given in the editor notification (or via the status bar / menu).
 	notifyOperatingSystem(message);
 
+	// Opted out of the editor notification: the offer is left pending, exactly like a dismissed
+	// prompt, so the status bar and the panel still let the user continue the session.
+	if (!getConfig().phaseNotificationsEnabled) {
+		logDebug('Editor notification suppressed by slodoro.phaseNotificationsEnabled');
+		return undefined;
+	}
+
 	const selection = await vscode.window.showInformationMessage(
 		`Slodoro: ${message}`,
 		'Start',
 		'Later',
+		DISABLE_ACTION,
 	);
 
+	if (selection === DISABLE_ACTION) {
+		logInfo('Phase notifications turned off from the notification itself');
+		await disablePhaseNotifications();
+		return undefined;
+	}
 	if (selection === undefined) {
 		return undefined;
 	}

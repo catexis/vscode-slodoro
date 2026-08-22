@@ -2,7 +2,9 @@ import * as vscode from 'vscode';
 import {
 	COMMANDS,
 	OWNER_STALE_MS,
+	PHASE_CONTEXT_KEY,
 	RUNNING_PHASES,
+	SLACK_ENABLED_CONTEXT_KEY,
 	TimerPhase,
 	TimerState,
 	phaseLabel,
@@ -12,9 +14,10 @@ import { initHistory } from './history';
 import { describeSummary, summarizeToday, summarizeWeek } from './stats';
 import { initSlack, hasSlackToken, setToken } from './slack';
 import { deactivateFocus } from './slackIntegration';
-import { getConfig, onConfigChange } from './config';
+import { getConfig, initConfig, onConfigChange } from './config';
 import { PomodoroTimer, idleState } from './timer';
 import { createStatusBarItem, updateStatusBar } from './statusBar';
+import { createSidebar, updateSidebar } from './sidebar';
 import { showQuickPick } from './quickPick';
 import { promptResumeSession } from './notifications';
 import { createLogChannel, logDebug, logInfo } from './log';
@@ -35,6 +38,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		config: JSON.stringify(getConfig()),
 	});
 
+	initConfig(context);
 	initState(context);
 	initHistory(context);
 	initSlack(context);
@@ -47,6 +51,31 @@ export async function activate(context: vscode.ExtensionContext) {
 	timer = new PomodoroTimer(windowId, prepareInitialState(loadedState));
 	context.subscriptions.push(timer);
 	timer.logInitialState();
+
+	const { provider, view, visibilityListener } = createSidebar(timer.getState());
+	context.subscriptions.push(view, provider, visibilityListener);
+
+	// Single render path for both surfaces, plus the context keys the view's toolbar buttons and
+	// the Command Palette entries are gated by — so a phase change can never leave one behind.
+	// `render` runs once a second, while the context keys only change on a phase change or a
+	// settings change; each `setContext` is a command round-trip, so the last values are kept and
+	// only a real change is published.
+	let publishedPhase: TimerPhase | undefined;
+	let publishedSlackEnabled: boolean | undefined;
+	const render = (state: TimerState) => {
+		updateStatusBar(statusBarItem, state);
+		updateSidebar(provider, view, state);
+
+		if (publishedPhase !== state.phase) {
+			publishedPhase = state.phase;
+			void vscode.commands.executeCommand('setContext', PHASE_CONTEXT_KEY, state.phase);
+		}
+		const slackEnabled = getConfig().slackEnabled;
+		if (publishedSlackEnabled !== slackEnabled) {
+			publishedSlackEnabled = slackEnabled;
+			void vscode.commands.executeCommand('setContext', SLACK_ENABLED_CONTEXT_KEY, slackEnabled);
+		}
+	};
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand(COMMANDS.SHOW_MENU, () => {
@@ -89,7 +118,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand(COMMANDS.SHOW_LOG, () => logChannel.show(true)),
 		vscode.commands.registerCommand(COMMANDS.SHOW_DAY_STATS, () => showStats('day')),
 		vscode.commands.registerCommand(COMMANDS.SHOW_WEEK_STATS, () => showStats('week')),
-		timer.onDidChangeState((state) => updateStatusBar(statusBarItem, state)),
+		vscode.commands.registerCommand(COMMANDS.OPEN_SETTINGS, () =>
+			vscode.commands.executeCommand('workbench.action.openSettings', 'slodoro'),
+		),
+		vscode.commands.registerCommand(COMMANDS.REFRESH_VIEW, () => render(timer.getState())),
+		timer.onDidChangeState((state) => render(state)),
 	);
 
 	context.subscriptions.push(
@@ -105,7 +138,7 @@ export async function activate(context: vscode.ExtensionContext) {
 				void deactivateFocus({ force: true });
 			}
 			slackWasEnabled = config.slackEnabled;
-			updateStatusBar(statusBarItem, timer.getState());
+			render(timer.getState());
 		}),
 	);
 
@@ -115,12 +148,12 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.window.onDidChangeWindowState((windowState) => {
 			if (windowState.focused) {
 				logDebug('Window focused', { phase: timer.getState().phase });
-				updateStatusBar(statusBarItem, timer.getState());
+				render(timer.getState());
 			}
 		}),
 	);
 
-	updateStatusBar(statusBarItem, timer.getState());
+	render(timer.getState());
 
 	if (getConfig().slackEnabled) {
 		const tokenExists = await hasSlackToken();
@@ -164,6 +197,9 @@ function prepareInitialState(state: TimerState | undefined): TimerState | undefi
 		phaseBeforePause: state.phase,
 		endTimestamp: null,
 		frozenRemaining: remainingSeconds(state),
+		// The segment this state was written in ended when the window died; time from it is not
+		// counted (the machine may have been off for days), and resuming starts a fresh one.
+		phaseStartedAt: null,
 	};
 }
 
@@ -217,8 +253,9 @@ function discardSession(state: TimerState): void {
 }
 
 /**
- * Shows the statistics for a calendar period. Only fully completed phases are counted (see
- * `history.ts`), so the numbers never include an interval the user cut short.
+ * Shows the statistics for a calendar period. By default only fully completed phases are counted
+ * (see `history.ts`), so the numbers never include an interval the user cut short;
+ * `slodoro.fullFocusTrackingEnabled` adds all focus time on top of that.
  */
 function showStats(period: 'day' | 'week'): void {
 	const config = getConfig();

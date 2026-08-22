@@ -19,6 +19,9 @@ Slodoro is a VS Code extension implementing a Pomodoro-style focus timer that sy
   `slodoro.dailyStatsEnabled` / `slodoro.weeklyStatsEnabled`
 - Optional desktop (OS-level) notifications on phase transitions via `slodoro.osNotificationsEnabled`
   — **Linux only**, requires `notify-send`; the Start/Later buttons stay in the editor notification
+- The editor notification offering the next phase can be turned off entirely
+  (`slodoro.phaseNotificationsEnabled`, also reachable from the notification's own
+  "Don't show again"); the pending phase then stays visible in the status bar and the panel
 - Automatically sets a Slack status text/emoji and enables DND while focused
 - Automatically clears Slack status and DND when focus ends
 - Slack API failures are non-fatal — a Slack outage never interrupts the timer
@@ -49,7 +52,12 @@ Provide this token when the extension prompts you in VS Code, or use the "Slodor
 
 ## Extension Settings
 
-This extension contributes settings under the `slodoro.*` namespace to configure focus/break durations, session count, the Slack status text/emoji used during focus sessions, whether the Slack integration is used at all, whether the daily/weekly statistics entries are shown, and whether phase transitions also produce a desktop notification.
+This extension contributes settings under the `slodoro.*` namespace to configure focus/break durations, session count, the Slack status text/emoji used during focus sessions, whether the Slack integration is used at all, whether the daily/weekly statistics entries are shown, whether a phase transition shows an editor notification, and whether it also produces a desktop notification.
+
+The timer is one shared session across all windows, so every setting is `application`-scoped: it can
+only be set in your user settings and no workspace can override it. `slodoro.osNotificationsEnabled`
+is `machine`-scoped instead (whether `notify-send` exists is a property of the machine, so the value
+is not carried over by Settings Sync).
 
 ## Known Issues
 
